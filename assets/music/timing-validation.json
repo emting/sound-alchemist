@@ -1,0 +1,46 @@
+{
+  "rate_hz": 44100,
+  "channels": 2,
+  "tempo_bpm": 120,
+  "meter": "4/4",
+  "bars": 8,
+  "frames": 705600,
+  "seconds": 16,
+  "ffmpeg_decode": {
+    "drums": {
+      "sha256": "cf6435227e55b3cf2c652186444ae986c739b9ccf4b7d13370f8b748a77b8df5",
+      "decoded_sample_frames": 705600,
+      "decoded_peak_pcm": 8692,
+      "endpoint_pcm_jump": 110,
+      "rms_pcm": 1316.372
+    },
+    "bass": {
+      "sha256": "dccb385b89806106eb25f01ee1159e7390f6938d8e9742c7b23982a1bac58c10",
+      "decoded_sample_frames": 705600,
+      "decoded_peak_pcm": 3376,
+      "endpoint_pcm_jump": 1,
+      "rms_pcm": 1416.122
+    },
+    "melody": {
+      "sha256": "92afe69656b550af212a4bda0259912eaad2e0481459051521f575a27e80bfce",
+      "decoded_sample_frames": 705600,
+      "decoded_peak_pcm": 4684,
+      "endpoint_pcm_jump": 23,
+      "rms_pcm": 991.339
+    }
+  },
+  "linear_float_mix": {
+    "all_unity": {
+      "peak_pcm": 14005,
+      "clip": false
+    },
+    "bass_led": {
+      "peak_pcm": 9953,
+      "clip": false
+    },
+    "melody_led": {
+      "peak_pcm": 9379,
+      "clip": false
+    }
+  }
+}

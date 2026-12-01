@@ -308,8 +308,33 @@
         text-align: center;
       }
     }
+
+    .resonance-art-panel { display:grid; gap:8px; padding:9px; border:1px solid #554c40; border-radius:10px; background:linear-gradient(125deg,#121c30,#0b1020); color:#e5e9f2; }
+    .resonance-art-head {display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between; font-size:12px; font-weight:800;}
+    .resonance-art-tracks {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px;}
+    .resonance-art-band {display:grid; grid-template-columns:24px minmax(0,1fr); align-items:center; gap:5px; min-width:0; padding:5px; border:1px solid #394254; border-radius:6px; background:#0b1020;}
+    .resonance-art-band img,.resonance-art-recipe img {width:24px;height:24px;object-fit:contain;}
+    .resonance-art-icon {display:inline-grid;place-items:center;width:24px;height:24px;flex-shrink:0;color:#f5e6a8;}
+    @media(max-width:481px){.resonance-art-icon{width:18px;height:18px;}}
+    .resonance-art-band strong {display:flex;justify-content:space-between;gap:4px;font-size:11px;line-height:1.25;}
+    .resonance-art-meter {display:flex;gap:3px;margin-top:4px;}
+    .resonance-art-meter i {flex:1;height:4px;background:#334155;border-radius:2px;}
+    .resonance-art-meter i[data-filled="true"] {background:var(--band);}
+    .resonance-art-recipes {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;}
+    .resonance-art-recipe {display:flex;align-items:center;gap:4px;padding:3px 4px;border-radius:5px;border:1px solid #334155;min-width:0;font-size:10px;color:#cbd5e1;}
+    .resonance-art-recipe[data-ready="true"] {border-color:#f5e6a8;color:#f5e6a8;background:#30291d;}
+    .resonance-art-note {font-size:11px;color:#cbd5e1;overflow-wrap:anywhere;}
+    @media(max-width:481px) {.resonance-art-recipes{grid-template-columns:repeat(2,minmax(0,1fr));}.resonance-art-band{grid-template-columns:18px minmax(0,1fr);padding:4px;gap:3px;}.resonance-art-band img{width:18px;height:18px}.resonance-art-head{font-size:11px}.resonance-art-panel{gap:5px;padding:6px}.resonance-art-recipe img{width:18px;height:18px}}
+
   </style>
   <link rel="stylesheet" href="assets/css/tailwind.css">
+  <style>
+    .score-lab{background:#101a2b;color:#f2f5fc;border:1px solid #53637e;border-radius:.75rem;padding:.75rem;margin-block:.5rem;line-height:1.45}
+    .score-lab h2{font-weight:800;color:#ffdc94}.score-lab p{font-size:.85rem;margin:.27rem 0}.score-buttons{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.65rem}
+    .score-buttons button{border:1px solid #8395b5;background:#1c2d4b;color:white;border-radius:.45rem;padding:.4rem .6rem;min-height:44px;text-align:left}
+    .score-buttons button:focus-visible{outline:3px solid #ffe4a3;outline-offset:2px}.score-buttons button[disabled]{opacity:.55}
+    #score-summary:focus{outline:2px solid #ffd98a;outline-offset:2px} .score-lab strong{color:#9ce9f2}.score-lab .score-end[hidden]{display:none}
+  </style>
 </head>
 <body class="min-h-screen flex flex-col justify-between relative selection:bg-amber-500 selection:text-slate-950">
   <!-- CRT Scanline Layer -->
@@ -843,6 +868,391 @@
   </div>
 
   <script>
+
+    // Uses browser preference and the built-in procedural renderer.
+    function reduceResonanceMotion() { return matchMedia('(prefers-reduced-motion: reduce)').matches; }
+
+    // Presentation-only HUD. Never changes charge, cooldown or combat state.
+    const artBands = [['bass','low','低頻','#F5A623'],['mid','mid','中頻','#36D6D9'],['treble','high','高頻','#B58CFF']];
+    const artRecipes = [['脈衝鎖定','pulse-lock','低＋中'],['泛音連鎖','harmonic-chain','中＋高'],['高頻穿刺','pierce','低＋高'],['全頻爆發','spectral-burst','三頻']];
+    let artHud = null;
+    function makeArtIcon(id) {
+      const icon = document.createElement('span');
+      icon.className = 'resonance-art-icon';
+      icon.setAttribute('aria-hidden','true');
+      icon.textContent = {'icon.band-low':'●','icon.band-mid':'◆','icon.band-high':'▲',
+        'icon.pulse-lock':'◎','icon.harmonic-chain':'◇','icon.pierce':'→','icon.spectral-burst':'✦'}[id] || '·';
+      return icon;
+    }
+    function createArtHud(panel, fullCharge, triad) {
+      panel.className='resonance-art-panel'; panel.setAttribute('aria-label','音律共鳴面板');
+      const head=document.createElement('div'); head.className='resonance-art-head';
+      const title=document.createElement('span'); title.textContent='RESONANCE / 音律共鳴';
+      const status=document.createElement('span'); status.textContent='出牌充能'; head.append(title,status);
+      const tracks=document.createElement('div'); tracks.className='resonance-art-tracks';
+      const bands=new Map(), recipes=new Map();
+      for (const [key,id,label,color] of artBands) {
+        const row=document.createElement('div');row.className='resonance-art-band';row.style.setProperty('--band',color);
+        const body=document.createElement('div'), caption=document.createElement('strong'), count=document.createElement('span'), name=document.createElement('span');
+        name.textContent=label;count.textContent='0/'+fullCharge;caption.append(name,count);
+        const meter=document.createElement('div');meter.className='resonance-art-meter';meter.setAttribute('aria-hidden','true');
+        const cells=Array.from({length:fullCharge},()=>{const cell=document.createElement('i');meter.append(cell);return cell;});
+        body.append(caption,meter);row.append(makeArtIcon('icon.band-'+id),body);tracks.append(row);bands.set(key,{count,cells});
+      }
+      const grid=document.createElement('div');grid.className='resonance-art-recipes';
+      for(const [name,id,formula] of artRecipes) {
+        if(!triad&&id==='spectral-burst')continue;
+        const tile=document.createElement('div');tile.className='resonance-art-recipe';
+        const text=document.createElement('span');text.textContent=formula+' · '+name;
+        tile.append(makeArtIcon('icon.'+id),text);grid.append(tile);recipes.set(name,tile);
+      }
+      const note=document.createElement('div');note.className='resonance-art-note';note.textContent='出牌累積頻段，下一個可用節拍自動共鳴。';
+      panel.replaceChildren(head,tracks,grid,note);return {bands,recipes,status,note};
+    }
+    function refreshArtHud(hud,snapshot,choice,result,fullCharge) {
+      for(const [key,item] of hud.bands) {
+        const value=snapshot.charge[key];const count=value+'/'+fullCharge;
+        if(item.count.textContent!==count)item.count.textContent=count;
+        item.cells.forEach((cell,i)=>{const filled=String(i<value);if(cell.dataset.filled!==filled)cell.dataset.filled=filled;});
+      }
+      for(const [name,tile] of hud.recipes){const ready=String(snapshot.armed.includes(name));if(tile.dataset.ready!==ready)tile.dataset.ready=ready;}
+      const status=snapshot.holding?'等候第三頻充滿':snapshot.armed.length?'充能完成 · 待可用節拍':choice;
+      if(hud.status.textContent!==status)hud.status.textContent=status;
+      const note=result||'出牌累積頻段，下一個可用節拍自動共鳴。';if(hud.note.textContent!==note)hud.note.textContent=note;
+    }
+
+    let resonance = null;
+    const scoreMode = new URLSearchParams(location.search).get('score');
+    const scoreLinked = scoreMode === 'resonance-h';
+    const scorePreview = scoreMode === 'act1' || scoreLinked;
+    let scoreResonanceClock = 0;
+    let scoreSummary = null;
+    const emptyScoreSummary = () => ({ first: null, total: 0, damage: 0, recipes: new Map() });
+    const SCORE_SECONDS = 75;
+    const scoreNames = {bass: '低頻重工（鼓＋貝斯）', melody: '高頻古樂（鼓＋旋律）'};
+    let scoreLab = null;
+    let scoreApi = null;
+    let scoreEnabled = false;
+    let scoreMuted = false;
+    let scoreBuild = 'bass';
+    let scoreOpeningBuild = 'bass';
+    let scoreSeconds = 0;
+    let scoreActive = false;
+    let scoreWasActive = false;
+    let scoreDone = false;
+    let scoreLoadError = false;
+    let scoreLastCard = '';
+    const scoreMasks = ['rewardModal', 'shopModal', 'simModal', 'gameOverModal', 'codexModal', 'guideModal'];
+    const byScoreId = id => document.getElementById(id);
+
+    function setScoreBuild(build, cardName = '') {
+      scoreLastCard = cardName;
+      if (scoreBuild === build) return;
+      scoreBuild = build;
+      scoreApi?.select(build);
+    }
+
+    function startScoreRun() {
+      if (!scorePreview) return;
+      scoreApi?.stop();
+      scoreBuild = scoreOpeningBuild;
+      scoreApi?.select(scoreBuild);
+      scoreSeconds = 0;
+      scoreResonanceClock = 0;
+      if (scoreLinked) scoreSummary = emptyScoreSummary();
+      scoreActive = false;
+      scoreWasActive = false;
+      scoreDone = false;
+      scoreLastCard = '';
+      if (scoreLab) byScoreId('score-end').hidden = true;
+    }
+
+    function scorePlaying() {
+      return !document.hidden && state.act === 1 && !state.gameOver && !state.awaitingStart &&
+        !state.tutorialStep && !state.rewardPending &&
+        scoreMasks.every(id => byScoreId(id)?.classList.contains('hidden') !== false);
+    }
+
+    function endScoreRun(reason = 'time') {
+      if (scoreDone) return;
+      scoreDone = true;
+      scoreApi?.stop();
+      scoreActive = false;
+      scoreWasActive = false;
+      state.gameOver = true; // freeze existing main-loop rules without declaring full-game victory
+      state.activeCast = null;
+      for (const enemy of state.enemies) audioClock.clearEnemy(enemy);
+      if (audioClock.overloadCue) audioClock.cancel(audioClock.overloadCue.nodes);
+      audioClock.overloadCue = null;
+      resetReleaseButtonUI();
+      const el = byScoreId('score-end');
+      el.hidden = false;
+      byScoreId('score-summary').textContent = '完成 ACT I 試玩：' + Math.round(scoreSeconds) +
+        ' 秒 · 擊倒 ' + state.totalKills + ' 隻 · Peak ' + state.peakHits + ' 次。';
+      if (scoreLinked) {
+        const heading = reason === 'defeat' ? '塔已失守' : reason === 'act' ? 'ACT I 完成' : '75 秒挑戰結束';
+        byScoreId('score-summary').textContent = heading + '｜' + Math.min(75, Math.floor(scoreSeconds)) +
+          ' 秒 · 擊倒 ' + state.totalKills + ' 隻。';
+        const tally = scoreSummary ?? emptyScoreSummary();
+        byScoreId('score-resonance-summary').textContent = tally.total
+          ? '共鳴 ' + tally.total + ' 次 · 首次 ' + tally.first.toFixed(1) + ' 秒 · 實際傷害 ' + tally.damage +
+            '｜' + Array.from(tally.recipes, ([name, count]) => name + ' ×' + count).join('、')
+          : '本局尚未觸發共鳴。下局可先在兩種頻段各打出兩張，再等下一個可用節拍。';
+        byScoreId('score-summary').focus();
+      } else byScoreId('score-replay').focus();
+    }
+
+    function updateScore(dt) {
+      const playing = scorePlaying() && !scoreDone;
+      if (playing && scoreWasActive) scoreSeconds = Math.min(SCORE_SECONDS, scoreSeconds + dt);
+      scoreWasActive = playing;
+      if (scoreLinked && resonance && playing) {
+        const delta = scoreSeconds - scoreResonanceClock;
+        scoreResonanceClock = scoreSeconds;
+        updateResonance(delta, true);
+      }
+      if (playing && scoreSeconds >= SCORE_SECONDS && !state.gameOver) endScoreRun();
+      const active = playing && !scoreDone;
+      if (active && !scoreActive) scoreApi?.resume(scoreSeconds);
+      else if (!active && scoreActive) scoreApi?.pause();
+      scoreActive = active;
+      if (active) scoreApi?.tick(scoreSeconds);
+      if (!scoreLab) return;
+      const snapshot = scoreApi?.snapshot();
+      const applied = snapshot?.build ?? scoreBuild;
+      const pending = snapshot?.pending?.build ?? snapshot?.pending;
+      const needsAudioResume = scoreLinked && scoreEnabled && snapshot?.status === 'interrupted';
+      const audioButton = byScoreId('score-audio');
+      if (needsAudioResume && !audioButton.disabled) audioButton.textContent = '恢復配樂';
+      else if (scoreEnabled && audioButton.textContent === '恢復配樂')
+        audioButton.textContent = scoreMuted ? '取消配樂靜音' : '配樂靜音';
+      const soundState = needsAudioResume ? '配樂被系統暫停，可按恢復' : scoreLoadError || snapshot?.error ? '配樂不可用，仍可玩' :
+        !scoreEnabled ? '尚未啟用配樂' : scoreMuted ? '配樂靜音' : !active ? '配樂暫停' :
+        snapshot?.status === 'playing' ? '配樂播放中' : '已啟用配樂';
+      const status = soundState + ' ｜目前：' + (scoreNames[applied]||scoreNames[scoreBuild]) +
+        (typeof pending === 'string' && scoreNames[pending] ? ' ｜下小節：' + scoreNames[pending] : '') +
+        (scoreLastCard ? ' ｜觸發卡：' + scoreLastCard : '');
+      if (byScoreId('score-status').textContent !== status) byScoreId('score-status').textContent = status;
+      const clock = Math.ceil(SCORE_SECONDS - scoreSeconds) + ' 秒';
+      if (byScoreId('score-clock').textContent !== clock) byScoreId('score-clock').textContent = clock;
+    }
+
+    function mountScoreLab() {
+      if (!scorePreview) return;
+      const main = document.querySelector('main');
+      scoreLab = document.createElement('section');
+      scoreLab.className = 'score-lab';
+      scoreLab.setAttribute('aria-labelledby','score-title');
+      scoreLab.innerHTML = `<h2 id="score-title">ACT I｜戰鬥會改變配樂${scoreLinked ? ' · H.1' : ''}</h2>
+        <p>試玩剩餘 <strong id="score-clock">75 秒</strong>。打出低頻或高頻卡，下一小節換主聲部。</p>
+        ${scoreLinked ? '<p>兩種頻段各打出兩張，會在可用節拍自動共鳴。不用精準按拍。</p>' : '<p>中頻維持當前編曲。</p>'}
+        <p id="score-status" role="status"></p>
+        <div class="score-buttons">
+          <button type="button" id="score-audio" aria-pressed="false">開啟配樂</button>
+          <button type="button" id="score-start-bass">用低頻重工重開</button>
+          <button type="button" id="score-start-melody">用高頻古樂重開</button>
+        </div>
+        <div class="score-end" id="score-end" hidden><p id="score-summary" tabindex="-1"></p><p id="score-resonance-summary"></p>
+          <div class="score-buttons"><button type="button" id="score-replay">同流派再玩</button></div></div>`;
+      main.prepend(scoreLab);
+      const controls = document.createElement('div');
+      controls.className = 'score-buttons';
+      controls.innerHTML = '<button type="button" id="score-open-bass">低頻重工 · 開局</button>' +
+        '<button type="button" id="score-open-melody">高頻古樂 · 開局</button>';
+      byScoreId('btnStartGame').parentElement.after(controls);
+      byScoreId('startOverlayTitle').textContent = 'ACT I｜75 秒戰鬥編曲試玩';
+      byScoreId('startOverlayCopy').textContent = '兩種 Build 各有專屬編曲。可選流派直接試玩；原「開始」保留教學入口。';
+      const applyDeck = (build, preset) => {
+        scoreOpeningBuild = build;
+        setScoreBuild(build);
+        state.deckPreset = preset;
+        byScoreId('selectPresetDeck').value = preset;
+      };
+      function chooseOpening(build,preset) {
+        if (!state.awaitingStart) return;
+        applyDeck(build,preset);
+        audio.init();
+        buildMasterDeckFromPreset();
+        setStartOverlay(false);
+        spawnInitialWave();
+        updateHUD();
+        renderHandUI();
+        byScoreId('score-audio').focus();
+      }
+      const reopen = (build,preset) => {
+        applyDeck(build,preset);
+        audio.init();
+        restartFullGame();
+        updateHUD();
+        renderHandUI();
+      };
+      byScoreId('score-open-bass').onclick = () => chooseOpening('bass','starship');
+      byScoreId('score-open-melody').onclick = () => chooseOpening('melody','music');
+      byScoreId('score-start-bass').onclick = () => reopen('bass','starship');
+      byScoreId('score-start-melody').onclick = () => reopen('melody','music');
+      byScoreId('score-replay').onclick = () => reopen(scoreOpeningBuild,scoreOpeningBuild === 'bass' ? 'starship' : 'music');
+      const button = byScoreId('score-audio');
+      button.disabled = true;
+      button.addEventListener('click', async () => {
+        if (!scoreApi) return;
+        if (!scoreEnabled || (scoreLinked && ['interrupted','unavailable'].includes(scoreApi.snapshot().status))) {
+          button.disabled = true;
+          try {
+            scoreEnabled = await scoreApi.unlock();
+            if (scoreEnabled && scoreActive) scoreApi.resume(scoreSeconds);
+          } catch { scoreEnabled = false; }
+          button.disabled = false;
+          if (!scoreEnabled) button.textContent = '配樂不可用 · 重試';
+        } else {
+          scoreMuted = !scoreMuted;
+          scoreApi.setMuted(scoreMuted);
+        }
+        button.setAttribute('aria-pressed', String(scoreEnabled && !scoreMuted));
+        if (scoreEnabled) button.textContent = scoreMuted ? '取消配樂靜音' : '配樂靜音';
+      });
+      const script = document.createElement('script');
+      script.src = './experiment/adaptive-score.js';
+      script.onload = () => {
+        try {
+          scoreApi = window.AdaptiveScore.create({followGameClock: scoreLinked});
+          scoreApi.select(scoreBuild);
+          if (!scoreActive) scoreApi.pause();
+          button.disabled = false;
+        } catch { scoreLoadError = true; }
+      };
+      script.onerror = () => { scoreLoadError = true; };
+      document.head.append(script);
+      document.addEventListener('visibilitychange', () => {
+        scoreWasActive = false;
+        if (document.hidden) {
+          scoreApi?.pause();
+          scoreActive = false;
+        }
+      });
+    }
+    let resonancePanel;
+    let resonanceModals;
+    let resonanceWasPlaying = false;
+    let resonanceResult = '';
+    let resonanceCue = null;
+    const resonanceVariant = new URLSearchParams(location.search).get('resonance');
+    if (resonanceVariant === '1' || resonanceVariant === 'triad') {
+      const script = document.createElement('script');
+      script.src = './experiment/resonance.js';
+      script.addEventListener('load', () => {
+        resonance = createSoundResonance({ mode: resonanceVariant === 'triad' ? 'triad' : 'pairs' });
+        resonanceModals = [...document.querySelectorAll('#rewardModal, #shopModal, #simModal, #gameOverModal, #codexModal, #guideModal')];
+        resonancePanel = document.createElement(scorePreview ? 'section' : 'p');
+        resonancePanel.className = 'px-2 py-1 rounded-lg bg-slate-950 text-xs text-slate-200 border border-slate-700';
+        document.querySelector('main').prepend(resonancePanel);
+        if (scorePreview) artHud = createArtHud(resonancePanel, resonance.fullCharge, resonanceVariant === 'triad');
+        document.addEventListener('visibilitychange', () => { resonanceWasPlaying = false; });
+      });
+      document.head.appendChild(script);
+    }
+
+    function resetResonanceRun() {
+      resonance.reset();
+      resonanceWasPlaying = false;
+      resonanceResult = '';
+      resonanceCue = null;
+    }
+
+    function isResonanceCombat() {
+      return !document.hidden && !state.awaitingStart && !state.tutorialStep && !state.rewardPending &&
+        !state.gameOver && resonanceModals.every(modal => modal.classList.contains('hidden'));
+    }
+
+    function updateResonance(dt, linked = false) {
+      const inCombat = isResonanceCombat();
+      const playing = inCombat && !state.activeCast;
+      const proc = resonance.advance(linked ? dt : resonanceWasPlaying ? dt : 0,
+        { playing: linked ? inCombat : playing, allowProc: !state.activeCast, lane: state.selectedLane, enemies: state.enemies });
+      resonanceWasPlaying = playing;
+      if (proc) {
+        const mana = state.mana;
+        if (linked) {
+          scoreSummary ??= emptyScoreSummary();
+          scoreSummary.first ??= proc.beat * 0.5;
+          scoreSummary.total++;
+          scoreSummary.damage += proc.hits.reduce((sum, { enemy, damage }) => sum + Math.min(enemy.hp, damage), 0);
+          scoreSummary.recipes.set(proc.name, (scoreSummary.recipes.get(proc.name) ?? 0) + 1);
+        }
+        proc.hits.forEach(({ enemy, damage }) => { enemy.hp -= damage; });
+        showResonanceCue(proc);
+        resonanceResult = `${proc.name} · ${proc.hits.length} 敵 / ${proc.hits.reduce((sum, hit) => sum + hit.damage, 0)} 傷`;
+        cleanupDeadEnemies(false);
+        updateHUD();
+        if (state.mana !== mana) renderHandUI();
+        resonanceWasPlaying = isResonanceCombat();
+      }
+      const { charge, lastBand, armed, holding } = resonance.snapshot();
+      const { bandLabels, fullCharge } = resonance;
+      const tracks = Object.entries(bandLabels).map(([band, label]) => `${label} ${charge[band]}/${fullCharge}`);
+      const castingBand = state.activeCast && resonance.bandForCard(state.activeCast.card.id);
+      const choice = castingBand ? `詠唱 +1 ${bandLabels[castingBand]}` : lastBand ? `上張 ${bandLabels[lastBand]}` : '出牌充能';
+      const label = [resonanceVariant === 'triad' ? '三頻實驗' : '共鳴實驗', ...tracks, choice, holding && '等候第三頻充滿', armed.length && `已充滿 ${armed.join('／')}`, resonanceResult].filter(Boolean).join(' · ');
+      const guide = '低＋中：同道震波｜中＋高：跨道連鎖｜低＋高：前鋒重擊';
+      const readable = `${label}｜${guide}${resonanceVariant === 'triad' ? '｜三頻各滿：全頻爆發' : ''}`;
+      if (artHud) refreshArtHud(artHud,{charge,armed,holding},choice,resonanceResult,fullCharge);
+      else if (resonancePanel.textContent !== readable) resonancePanel.textContent = readable;
+    }
+
+    function showResonanceCue(proc) {
+      const kind = proc.name === '脈衝鎖定' ? 'pulse' : proc.name === '泛音連鎖' ? 'chain' : proc.name === '全頻爆發' ? 'burst' : 'focus';
+      resonanceCue = {
+        kind, elapsed: 0,
+        points: proc.hits.map(({enemy}) => [enemy.x, getLaneYRatio(enemy.lane) + (enemy.yOffset || 0)])
+      };
+      // Feedback uses the same beat event, never feeds back into game time.
+      const ac = audio.ctx;
+      if (audio.muted || ac?.state !== 'running') return;
+      const linkedPitches = { pulse: [73.42, 110], chain: [293.66, 349.23, 440],
+        burst: [146.83, 220, 349.23, 587.33], focus: [880] };
+      const pitches = scoreLinked ? linkedPitches[kind] : kind === 'pulse' ? [82.41, 123.47] : kind === 'chain' ? [261.63, 329.63, 392] : kind === 'burst' ? [98, 196, 293.66, 587.33] : [783.99];
+      pitches.forEach((pitch, i) => {
+        const t = ac.currentTime + i * 0.045;
+        const osc = ac.createOscillator(), envelope = ac.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(pitch, t);
+        envelope.gain.setValueAtTime(0.001, t);
+        envelope.gain.linearRampToValueAtTime(0.055, t + 0.012);
+        envelope.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+        osc.connect(envelope);
+        envelope.connect(audio.compressor);
+        osc.start(t);
+        osc.stop(t + 0.17);
+      });
+    }
+
+    function drawResonanceCue(dt) {
+      if (!resonanceCue) return;
+      const cue = resonanceCue;
+      cue.elapsed += dt;
+      if (cue.elapsed >= 0.42) { resonanceCue = null; return; }
+      if (document.hidden || !isResonanceCombat() || reduceResonanceMotion()) return;
+      const w = canvas.width / window.devicePixelRatio, h = canvas.height / window.devicePixelRatio;
+      const points = cue.points.map(([x, y]) => [x * w, y * h]);
+      const f = cue.elapsed / 0.42;
+      ctx.save();
+      ctx.globalAlpha = 0.78 * (1 - f);
+      ctx.lineWidth = cue.kind === 'focus' ? 3 : 2;
+      ctx.strokeStyle = cue.kind === 'pulse' ? '#fbbf24' : cue.kind === 'chain' ? '#36D6D9' : cue.kind === 'burst' ? '#F5E6A8' : '#B58CFF';
+      ctx.beginPath();
+      if (cue.kind === 'pulse' || cue.kind === 'burst') {
+        const radius = 7 + (cue.kind === 'burst' ? 35 : 22) * f;
+        for (const [x, y] of points) {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+        }
+      } else {
+        ctx.moveTo(0.14 * w, 0.52 * h);
+        for (const [x, y] of points) ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // =========================================================================
     // 1. COMPLETE GROUNDED DATASET: 30 STARTER CARDS & 10 ACOUSTIC RELICS
     // =========================================================================
@@ -2153,7 +2563,8 @@
       bestWavesCleared: 1
     };
 
-    const TUTORIAL_STORAGE_KEY = 'soundAlchemist.tutorialDone';
+    const TUTORIAL_STORAGE_KEY = scoreLinked ? 'soundAlchemist.resonanceH.tutorial' : scorePreview ? 'soundAlchemist.scoreAct1.tutorial' : 'soundAlchemist.tutorialDone';
+    const BEST_WAVE_STORAGE_KEY = scoreLinked ? 'soundAlchemist.resonanceH.bestWave' : scorePreview ? 'soundAlchemist.scoreAct1.bestWave' : 'sound_alchemist_best_wave';
 
     function hasCompletedTutorial() {
       try {
@@ -2233,6 +2644,8 @@
     }
 
     function spawnInitialWave() {
+      startScoreRun();
+      if (resonance) resetResonanceRun();
       state.awaitingStart = false;
       state.tutorialStep = 0;
       hideTutorialCoach();
@@ -2360,7 +2773,7 @@
 
     function loadSavedRecord() {
       try {
-        const saved = localStorage.getItem('sound_alchemist_best_wave');
+        const saved = localStorage.getItem(BEST_WAVE_STORAGE_KEY);
         if (saved) state.bestWavesCleared = parseInt(saved, 10) || 1;
       } catch (e) {}
       updateBestRecordBadge();
@@ -2371,7 +2784,7 @@
       if (currentTotalWave > state.bestWavesCleared) {
         state.bestWavesCleared = currentTotalWave;
         try {
-          localStorage.setItem('sound_alchemist_best_wave', String(state.bestWavesCleared));
+          localStorage.setItem(BEST_WAVE_STORAGE_KEY, String(state.bestWavesCleared));
         } catch (e) {}
       }
       updateBestRecordBadge();
@@ -2644,6 +3057,7 @@
         return;
       }
 
+      if (resonance) resonanceWasPlaying = false;
       const castStart = audioClock.startTime();
       const castWindow = getPeakWindowSeconds(card);
       state.activeCast = {
@@ -2801,6 +3215,13 @@
     }
 
     function executeCardEffect(card, isPeak) {
+      if (resonance && isResonanceCombat()) {
+        resonance.chargeCard(card.id);
+        if (scorePreview && scorePlaying()) {
+          const band = resonance.bandForCard(card.id);
+          if (band === 'bass' || band === 'treble') setScoreBuild(band === 'bass' ? 'bass' : 'melody', card.name);
+        }
+      }
       const prevCombo = state.combo;
       const nums = computeCardNumbers(card, isPeak);
       if (state.nextCardBuff) {
@@ -2999,6 +3420,8 @@
     }
 
     function triggerGameOver(isVictory = false) {
+      if (scoreLinked) { saveBestRecord(); endScoreRun(isVictory ? 'act' : 'defeat'); return; }
+      if (scorePreview) scoreApi?.pause();
       state.gameOver = true;
       state.activeCast = null;
       resetReleaseButtonUI();
@@ -3048,6 +3471,8 @@
     }
 
     function restartFullGame() {
+      startScoreRun();
+      if (resonance) resetResonanceRun();
       const modal = document.getElementById('gameOverModal');
       if (modal) {
         modal.classList.add('hidden');
@@ -3181,6 +3606,7 @@
         modal.classList.add('hidden');
         modal.classList.remove('flex');
       }
+      if (scorePreview && state.act === 1 && state.wave === state.maxWaves) { endScoreRun('act'); return; }
       state.wave += 1;
       if (state.wave > state.maxWaves) {
         state.wave = 1;
@@ -3698,6 +4124,16 @@
             <span class="font-mono-code text-sky-400 font-bold">${isCastingThis ? '放開/點擊釋放!' : '點擊/按住詠唱'}</span>
           </div>
         `;
+
+        if (resonance) {
+          const band = resonance.bandForCard(card.id);
+          if (band) {
+            const tag = document.createElement('span');
+            tag.className = 'text-xs text-slate-200';
+            tag.textContent = `+1 ${resonance.bandLabels[band]}`;
+            cardBtn.appendChild(tag);
+          }
+        }
 
         cardBtn.addEventListener('pointerdown', (e) => {
           e.preventDefault();
@@ -4689,7 +5125,10 @@
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
       updateGame(dt);
+      if (resonance && !scoreLinked) updateResonance(dt);
+      if (scorePreview) updateScore(dt);
       drawGame(dt);
+      if (resonance) drawResonanceCue(dt);
       requestAnimationFrame(gameLoop);
     }
 
@@ -4714,6 +5153,7 @@
       replayTutorial.addEventListener('click', () => beginFromStartOverlay(true));
       document.getElementById('btnSkipTutorial').addEventListener('click', () => finishTutorial(null));
       setStartOverlay(true);
+      mountScoreLab();
 
       const mobileMenuButton = document.getElementById('btnMobileMenu');
       const headerActions = document.getElementById('headerActions');
@@ -4951,6 +5391,10 @@
 
       document.getElementById('selectPresetDeck').addEventListener('change', (e) => {
         state.deckPreset = e.target.value;
+        if (scorePreview && ['starship','music'].includes(state.deckPreset)) {
+          scoreOpeningBuild = state.deckPreset === 'starship' ? 'bass' : 'melody';
+          setScoreBuild(scoreOpeningBuild);
+        }
         state.mana = state.maxMana;
         buildMasterDeckFromPreset();
         if (state.tutorialStep > 0) {
