@@ -819,7 +819,7 @@
     <div class="glass-panel border border-slate-700 rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
       <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
         <div>
-          <h2 class="text-base sm:text-lg font-black text-white">卡斯伯免費音效庫（103,640 MP3s）研究數據與 v3.0 指南</h2>
+          <h2 id="guideTitle" class="text-base sm:text-lg font-black text-white">卡斯伯免費音效庫（103,640 MP3s）研究數據與 v3.0 指南</h2>
           <p class="text-xs text-slate-400">如何將 Stable Audio 3 Small SFX 的九道品管與包絡曲線轉化為遊戲機制</p>
         </div>
         <button id="btnCloseGuide" type="button" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
@@ -944,6 +944,7 @@
     let scoreLastCard = '';
     const scoreMasks = ['rewardModal', 'shopModal', 'simModal', 'gameOverModal', 'codexModal', 'guideModal'];
     const byScoreId = id => document.getElementById(id);
+    const isGuidePaused = () => scoreLinked && !byScoreId('guideModal').classList.contains('hidden');
 
     function setScoreBuild(build, cardName = '') {
       scoreLastCard = cardName;
@@ -2275,7 +2276,7 @@
         const c = audio.ctx;
         const t = performance.now();
         if (c && c.state === 'running') this.hasRun = true, this.kicked = false;
-        const frozen = document.hidden || !!(c && this.hasRun && !this.kicked && c.state !== 'running');
+        const frozen = document.hidden || isGuidePaused() || !!(c && this.hasRun && !this.kicked && c.state !== 'running');
         if (frozen && this.frozenSince == null) {
           this.frozenSince = t;
         } else if (!frozen && this.frozenSince != null) {
@@ -2333,7 +2334,7 @@
 
       recover() {
         const c = audio.ctx;
-        if (!c || c.state === 'running' || c.state === 'closed' || document.hidden) return;
+        if (!c || c.state === 'running' || c.state === 'closed' || document.hidden || isGuidePaused()) return;
         try {
           const p = c.resume();
           if (p && p.catch) p.catch(() => {});
@@ -2351,7 +2352,7 @@
           }
           this.recover();
           setTimeout(() => {
-            if (c.state !== 'running' && c.state !== 'closed' && !document.hidden) {
+            if (c.state !== 'running' && c.state !== 'closed' && !document.hidden && !isGuidePaused()) {
               showToast('音訊時鐘已暫停，詠唱與判定同步凍結：請點擊畫面恢復音訊。');
             }
           }, 600);
@@ -2466,7 +2467,7 @@
         const c = audio.ctx;
         if (c && this.hookedCtx !== c) this.hook(c);
         this.syncFrozen();
-        if (document.hidden) {
+        if (document.hidden || isGuidePaused()) {
           this.lastTick = null;
           return;
         }
@@ -3091,7 +3092,7 @@
     }
 
     function releaseActiveCast() {
-      if (!state.activeCast) return;
+      if (!state.activeCast || isGuidePaused()) return;
       const tutorialCast = state.tutorialStep === 2;
       const { card, handIndex, startAt, peakTime, windowSec, overloadAt } = state.activeCast;
       // The release is timed twice: between the press and release inputs, and on the audio
@@ -5122,9 +5123,10 @@
     }
 
     function gameLoop(now) {
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      const paused = isGuidePaused();
+      const dt = paused ? 0 : Math.max(0, Math.min(0.1, (now - lastTime) / 1000));
       lastTime = now;
-      updateGame(dt);
+      if (!paused) updateGame(dt);
       if (resonance && !scoreLinked) updateResonance(dt);
       if (scorePreview) updateScore(dt);
       drawGame(dt);
@@ -5163,7 +5165,8 @@
         mobileMenuButton.setAttribute('aria-expanded', String(open));
       });
 
-      window.addEventListener('pointerup', () => {
+      window.addEventListener('pointerup', (event) => {
+        if (scoreLinked && event.target.closest?.('#btnOpenGuide, #btnMobileMenu')) return;
         if (state.activeCast && state.activeCast.held >= 0.14) {
           releaseActiveCast();
         }
@@ -5440,16 +5443,77 @@
       });
 
       const guideModal = document.getElementById('guideModal');
-      document.getElementById('btnOpenGuide').addEventListener('click', () => {
+      const openGuide = document.getElementById('btnOpenGuide');
+      const closeGuideButton = document.getElementById('btnCloseGuide');
+      // In H.1, the Guide pauses both battle time and the actual sound transport.
+      // Suspending the context keeps already-scheduled cues and envelope phase intact.
+      let guideBackground = [];
+      let guideReturnFocus = null;
+      let guideAudioPause = null;
+      if (scoreLinked) {
+        guideModal.setAttribute('role', 'dialog');
+        guideModal.setAttribute('aria-modal', 'true');
+        guideModal.setAttribute('aria-labelledby', 'guideTitle');
+      }
+      openGuide.addEventListener('click', () => {
+        if (isGuidePaused()) return;
+        if (scoreLinked) guideReturnFocus = document.activeElement;
         guideModal.classList.remove('hidden');
         guideModal.classList.add('flex');
+        if (!scoreLinked) return;
+        audioClock.lastTick = null;
+        audioClock.syncFrozen();
+        guideBackground = Array.from(document.body.children)
+          .filter(element => element !== guideModal && !['SCRIPT', 'STYLE', 'LINK'].includes(element.tagName))
+          .map(element => [element, element.inert]);
+        for (const [element] of guideBackground) element.inert = true;
+        closeGuideButton.focus();
+        const context = audio.ctx;
+        if (context && context.state !== 'closed') {
+          guideAudioPause = context.suspend().catch(() => {});
+        }
       });
-      document.getElementById('btnCloseGuide').addEventListener('click', () => {
+      const closeGuide = () => {
+        const wasPaused = isGuidePaused();
         guideModal.classList.add('hidden');
         guideModal.classList.remove('flex');
-      });
+        if (!wasPaused) return;
+        for (const [element, wasInert] of guideBackground) element.inert = wasInert;
+        guideBackground = [];
+        const focusTarget = guideReturnFocus?.isConnected && guideReturnFocus !== document.body
+          ? guideReturnFocus : openGuide;
+        guideReturnFocus = null;
+        lastTime = performance.now();
+        audioClock.lastTick = null;
+        audioClock.syncFrozen();
+        audioClock.recover();
+        // A very fast open/close can precede resolution of suspend().
+        guideAudioPause?.then(() => audioClock.recover());
+        guideAudioPause = null;
+        focusTarget.focus();
+      };
+      closeGuideButton.addEventListener('click', closeGuide);
 
       window.addEventListener('keydown', (e) => {
+        if (isGuidePaused()) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            closeGuide();
+          } else if (e.key === 'Tab') {
+            const linksAndButtons = Array.from(guideModal.querySelectorAll('button:not([disabled]), a[href]'))
+              .filter(element => element.getClientRects().length > 0);
+            const first = linksAndButtons[0];
+            const last = linksAndButtons[linksAndButtons.length - 1];
+            if (!first) {
+              e.preventDefault();
+            } else if (!guideModal.contains(document.activeElement)
+              || document.activeElement === (e.shiftKey ? first : last)) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+            }
+          }
+          return;
+        }
         if (state.awaitingStart) {
           if (e.key === 'Tab') {
             const overlay = document.getElementById('startOverlay');
@@ -5493,8 +5557,7 @@
         } else if (e.key === 'Escape') {
           codexModal.classList.add('hidden');
           codexModal.classList.remove('flex');
-          guideModal.classList.add('hidden');
-          guideModal.classList.remove('flex');
+          closeGuide();
           shopModal.classList.add('hidden');
           shopModal.classList.remove('flex');
           simModal.classList.add('hidden');
