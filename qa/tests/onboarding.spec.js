@@ -1,6 +1,22 @@
 const { test, expect } = require('@playwright/test');
 const path = require('path');
 const { serve } = require('../lib/serve');
+const { TUTORIAL_STORAGE_KEY } = require('../lib/harness');
+
+async function releaseTutorialCast(page, index) {
+  const cardBox = await page.locator('#handContainer > *').nth(index).boundingBox();
+  expect(cardBox).not.toBeNull();
+  await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+  await page.mouse.down();
+  // Exercise the real pointer release using the active cast's configured peak.
+  const holdMs = await page.evaluate(() => {
+    const cast = state.activeCast;
+    return cast ? Math.max(0, (cast.peakTime - cast.elapsed) * 1000) : null;
+  });
+  expect(holdMs).not.toBeNull();
+  await page.waitForTimeout(holdMs);
+  await page.mouse.up();
+}
 
 test('first-run gate, guided lane and cast tutorial, skip, reload, and restart', async ({ page }) => {
   const server = await serve(path.resolve(__dirname, '..', '..'));
@@ -10,14 +26,14 @@ test('first-run gate, guided lane and cast tutorial, skip, reload, and restart',
   await page.goto(`${server.origin}/sound_alchemist.html`);
   await page.waitForFunction(() => typeof state === 'object' && state.hand.length === 5 && state.awaitingStart);
 
-  const initial = await page.evaluate(() => ({
+  const initial = await page.evaluate((tutorialKey) => ({
     hp: state.hp,
     mana: state.mana,
     hand: state.hand.map(card => card.id),
     enemies: state.enemies.length,
     tutorialStep: state.tutorialStep,
-    tutorialDone: localStorage.getItem('soundAlchemist.tutorialDone')
-  }));
+    tutorialDone: localStorage.getItem(tutorialKey)
+  }), TUTORIAL_STORAGE_KEY);
   expect(initial).toMatchObject({ hp: 80, mana: 3, enemies: 0, tutorialStep: 0, tutorialDone: null });
   await expect(page.locator('#startOverlay')).toBeVisible();
   await expect(page.locator('#btnStartGame')).toBeFocused();
@@ -48,18 +64,9 @@ test('first-run gate, guided lane and cast tutorial, skip, reload, and restart',
   await page.locator('#btnLane2').click();
   await expect.poll(() => page.evaluate(() => state.tutorialStep)).toBe(2);
   await expect(page.locator('#tutorialTitle')).toHaveText('Step 2 · 出牌');
-  const chargedCard = await page.evaluate(() => {
-    const index = state.hand.findIndex(card => getEffectiveCardCharge(card) > 0.01);
-    return index < 0 ? null : { index, charge: getEffectiveCardCharge(state.hand[index]) };
-  });
-  expect(chargedCard).not.toBeNull();
-
-  const cardBox = await page.locator('#handContainer > *').nth(chargedCard.index).boundingBox();
-  expect(cardBox).not.toBeNull();
-  await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(chargedCard.charge * 820);
-  await page.mouse.up();
+  const chargedCardIndex = await page.evaluate(() => state.hand.findIndex(card => getEffectiveCardCharge(card) > 0.01));
+  expect(chargedCardIndex).toBeGreaterThanOrEqual(0);
+  await releaseTutorialCast(page, chargedCardIndex);
   const waveStart = await page.evaluate(() => ({
     at: performance.now(),
     hp: state.hp,
@@ -70,14 +77,14 @@ test('first-run gate, guided lane and cast tutorial, skip, reload, and restart',
   await page.waitForFunction(() => state.tutorialStep === 0 && !state.awaitingStart && state.enemies.length === 4);
   await expect(page.locator('#toastBanner')).toContainText(/Peak 命中|沒有命中 Peak/);
 
-  expect(await page.evaluate(() => ({
+  expect(await page.evaluate((tutorialKey) => ({
     hand: state.hand.map(card => card.id),
     mana: state.mana,
     totalCasts: state.totalCasts,
     peakHits: state.peakHits,
-    tutorialDone: localStorage.getItem('soundAlchemist.tutorialDone'),
+    tutorialDone: localStorage.getItem(tutorialKey),
     timers: state.enemies.map(enemy => ({ timer: enemy.attackTimer, max: enemy.attackMax }))
-  }))).toEqual({
+  }), TUTORIAL_STORAGE_KEY)).toEqual({
     hand: initial.hand,
     mana: initial.mana,
     totalCasts: 0,
@@ -108,9 +115,9 @@ test('first-run gate, guided lane and cast tutorial, skip, reload, and restart',
   await page.locator('#btnSkipTutorial').click();
   await page.waitForFunction(() => !state.awaitingStart && state.tutorialStep === 0 && state.enemies.length === 4);
 
-  await page.evaluate(() => {
-    try { localStorage.removeItem('soundAlchemist.tutorialDone'); } catch (e) {}
-  });
+  await page.evaluate((tutorialKey) => {
+    localStorage.removeItem(tutorialKey);
+  }, TUTORIAL_STORAGE_KEY);
   await page.reload();
   await page.waitForFunction(() => typeof state === 'object' && state.awaitingStart && state.hand.length === 5);
   await page.locator('#btnStartGame').click();
@@ -148,22 +155,14 @@ test('preset changes during step 2 restore the new deck after the tutorial cast'
     drawPile: state.tutorialSnapshot.drawPile.map(card => card.id),
     discardPile: state.tutorialSnapshot.discardPile.map(card => card.id),
     mana: state.tutorialSnapshot.mana,
-    chargedCardIndex: state.hand.findIndex(card => getEffectiveCardCharge(card) > 0.01),
-    chargedCardCharge: state.hand.find(card => getEffectiveCardCharge(card) > 0.01)
-      ? getEffectiveCardCharge(state.hand.find(card => getEffectiveCardCharge(card) > 0.01))
-      : 0
+    chargedCardIndex: state.hand.findIndex(card => getEffectiveCardCharge(card) > 0.01)
   }));
   expect(presetStart.deckPreset).toBe('arcane');
   expect(presetStart.chargedCardIndex).toBeGreaterThanOrEqual(0);
   expect(presetStart.hand.every(id => presetStart.masterIds.includes(id))).toBe(true);
   expect(presetStart.drawPile.every(id => presetStart.masterIds.includes(id))).toBe(true);
 
-  const cardBox = await page.locator('#handContainer > *').nth(presetStart.chargedCardIndex).boundingBox();
-  expect(cardBox).not.toBeNull();
-  await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(presetStart.chargedCardCharge * 820);
-  await page.mouse.up();
+  await releaseTutorialCast(page, presetStart.chargedCardIndex);
   await page.waitForFunction(() => state.tutorialStep === 0 && state.enemies.length === 4);
 
   expect(await page.evaluate(() => ({

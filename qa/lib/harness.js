@@ -15,16 +15,26 @@ async function gameUrl() {
 }
 const RESULTS_DIR = path.resolve(process.env.QA_RESULTS_DIR || path.resolve(__dirname, '..', 'results'));
 const TOLERANCE_MS = 5;
+const TUTORIAL_STORAGE_KEY = 'soundAlchemist.tutorialDone';
 const CPU_RATE = Number(process.env.QA_CPU_RATE || 4);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
+// Run before the game's scripts so opening a new QA run skips onboarding.
+async function seedTutorialComplete(page) {
+  await page.addInitScript((key) => {
+    try { localStorage.setItem(key, '1'); } catch (e) {}
+  }, TUTORIAL_STORAGE_KEY);
+}
+
+async function waitForHooks(page) {
+  await page.waitForFunction(() => window.__qa && (window.__qa.hooked || window.__qa.hookError), null, { timeout: 10000 });
+  const hookError = await page.evaluate(() => window.__qa.hookError || null);
+  if (hookError) throw new Error(`QA instrumentation setup failed: ${hookError}`);
+}
+
 async function openGame(page) {
-  await page.addInitScript(() => {
-    try {
-      localStorage.setItem('soundAlchemist.tutorialDone', '1');
-    } catch (e) {}
-  });
+  await seedTutorialComplete(page);
   await page.addInitScript(instrument, { toleranceMs: TOLERANCE_MS });
   const errors = (page.__qaErrors = []);
   page.on('pageerror', (e) => errors.push({ kind: 'pageerror', text: String(e && e.stack ? e.stack : e).slice(0, 600) }));
@@ -32,10 +42,9 @@ async function openGame(page) {
   page.on('requestfailed', (r) => errors.push({ kind: 'requestfailed', text: `${r.url()} ${r.failure() ? r.failure().errorText : ''}` }));
   page.on('response', (r) => { if (r.status() >= 400) errors.push({ kind: 'http', text: `${r.status()} ${r.url()}` }); });
   await page.goto(await gameUrl());
-  await page.waitForFunction(() => window.__qa && window.__qa.hooked && typeof state === 'object' && state.hand.length > 0 && state.awaitingStart);
+  await waitForHooks(page);
+  await page.waitForFunction(() => typeof state === 'object' && state.hand.length > 0 && state.awaitingStart);
   await page.evaluate(() => document.fonts.ready);
-  const hookError = await page.evaluate(() => window.__qa.hookError || null);
-  if (hookError) throw new Error(hookError);
   await page.waitForFunction(() => state.awaitingStart &&
     !document.getElementById('startOverlay').classList.contains('hidden'));
   await page.locator('#btnStartGame').click();
@@ -319,4 +328,4 @@ function writeResult(name, data) {
   return file;
 }
 
-module.exports = { GAME_URL, RESULTS_DIR, TOLERANCE_MS, CPU_RATE, sleep, openGame, applyCpuThrottle, checkOverflow, analyseCasts, writeResult, audioSinkInfo, audioClockStats, HTTP, gameUrl, pageErrors, assetStatus, analyseMp3 };
+module.exports = { GAME_URL, RESULTS_DIR, TOLERANCE_MS, TUTORIAL_STORAGE_KEY, CPU_RATE, sleep, openGame, waitForHooks, seedTutorialComplete, applyCpuThrottle, checkOverflow, analyseCasts, writeResult, audioSinkInfo, audioClockStats, HTTP, gameUrl, pageErrors, assetStatus, analyseMp3 };

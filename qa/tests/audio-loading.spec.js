@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { HTTP, gameUrl } = require('../lib/harness');
+const { HTTP, gameUrl, seedTutorialComplete } = require('../lib/harness');
 
 test('audio waits for a gesture, then prioritizes starter sounds and on-demand previews', async ({ browser }) => {
   test.skip(!HTTP, 'needs QA_HTTP=1');
@@ -80,8 +80,8 @@ test('a touch starts loading without waiting for the tap to end', async ({ brows
 
 test('offline reload starts an MP3 from the service worker cache', async ({ page, context }, testInfo) => {
   test.skip(!HTTP, 'needs QA_HTTP=1');
+  await seedTutorialComplete(page);
   await page.addInitScript(() => {
-    try { localStorage.setItem('soundAlchemist.tutorialDone', '1'); } catch (e) {}
     if (navigator.serviceWorker.controller) return;
     const register = navigator.serviceWorker.register.bind(navigator.serviceWorker);
     navigator.serviceWorker.register = (...args) => new Promise((resolve, reject) => {
