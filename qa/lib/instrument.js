@@ -74,8 +74,8 @@ module.exports = function instrument({ toleranceMs }) {
   qa.ops = [];
   qa.mp3Unattributed = [];
   let currentOp = null;
-  const assets = () => { try { return typeof audioAssets === 'object' && audioAssets ? audioAssets : null; } catch (_) { return null; } };
-  const assetReady = (id) => { const a = assets(); try { return !!(a && a.has(id)); } catch (_) { return false; } };
+  const assets = () => typeof audioAssets === 'object' && audioAssets ? audioAssets : null;
+  const assetReady = (id) => { const a = assets(); return !!(a && a.has(id)); };
   const assetIdOf = (buffer) => {
     const a = assets();
     if (!a || !buffer || !a.entries) return null;
@@ -89,24 +89,41 @@ module.exports = function instrument({ toleranceMs }) {
     try { return fn(op); } finally { currentOp = prev; if (prev) { prev.mp3.push(...op.mp3); if (op.plays) (prev.plays = prev.plays || []).push(...op.plays); } qa.ops.push(op); }
   };
   qa.runOp = runOp;
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (Ctx && Ctx.prototype.createBufferSource) {
-    const origCreate = Ctx.prototype.createBufferSource;
-    Ctx.prototype.createBufferSource = function (...a) {
+  // Required hooks must fail closed: empty observation lists are not evidence.
+  const installHook = (target, name, label, wrap) => {
+    if (!target || typeof target[name] !== 'function') {
+      throw new Error(`${label} is missing`);
+    }
+    const wrapped = wrap(target[name]);
+    target[name] = wrapped;
+    if (target[name] !== wrapped) throw new Error(`${label} is not writable`);
+  };
+  const recordHookFailure = (cause) => {
+    qa.hookError = cause instanceof Error ? cause.message : String(cause);
+    qa.hooked = false;
+  };
+  const installMp3SourceHook = () => {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    installHook(Ctx && Ctx.prototype, 'createBufferSource', 'AudioContext.createBufferSource', (origCreate) => function (...a) {
       const src = origCreate.apply(this, a);
-      const origStart = src.start;
       const ctx = this;
-      src.start = function (when = 0, offset = 0, ...rest) {
-        const id = assetIdOf(src.buffer);
-        if (id) {
-          const hit = { id, ctxTime: ctx.currentTime, when, offset, lateMs: when > 0 ? (ctx.currentTime - when) * 1000 : 0 };
-          (currentOp ? currentOp.mp3 : qa.mp3Unattributed).push(hit);
-        }
-        return origStart.call(this, when, offset, ...rest);
-      };
+      try {
+        installHook(src, 'start', 'AudioBufferSourceNode.start', (origStart) => function (when = 0, offset = 0, ...rest) {
+          const out = origStart.call(this, when, offset, ...rest);
+          const id = assetIdOf(src.buffer);
+          if (id) {
+            const hit = { id, ctxTime: ctx.currentTime, when, offset, lateMs: when > 0 ? (ctx.currentTime - when) * 1000 : 0 };
+            (currentOp ? currentOp.mp3 : qa.mp3Unattributed).push(hit);
+          }
+          return out;
+        });
+      } catch (cause) {
+        recordHookFailure(cause);
+        throw cause;
+      }
       return src;
-    };
-  }
+    });
+  };
 
   // On-screen readout so the recorded video shows the measurements as they are taken.
   // Fixed, non-interactive and inside the viewport, so it cannot affect input or overflow.
@@ -135,14 +152,19 @@ module.exports = function instrument({ toleranceMs }) {
     document.body.appendChild(hud);
     renderHud();
 
-    const origInitiate = window.initiateCardCast;
-    const origRelease = window.releaseActiveCast;
-    if (typeof origInitiate !== 'function' || typeof origRelease !== 'function') {
-      qa.hookError = 'initiateCardCast/releaseActiveCast not found on window';
-      return;
+    try {
+      installGameHooks();
+      qa.hooked = true;
+    } catch (cause) {
+      recordHookFailure(cause);
     }
+  });
 
-    window.initiateCardCast = function (...args) {
+  function installGameHooks() {
+    const a = assets();
+    if (a) installMp3SourceHook();
+
+    installHook(window, 'initiateCardCast', 'window.initiateCardCast', (origInitiate) => function (...args) {
       const before = state.activeCast;
       let ctxBefore = null;
       try { ctxBefore = audio.ctx ? audio.ctx.state : null; } catch (_) {}
@@ -168,9 +190,9 @@ module.exports = function instrument({ toleranceMs }) {
         };
       }
       return out;
-    };
+    });
 
-    window.releaseActiveCast = function (...args) {
+    installHook(window, 'releaseActiveCast', 'window.releaseActiveCast', (origRelease) => function (...args) {
       const cast = state.activeCast;
       if (!cast || !cast.__qa) return origRelease.apply(this, args);
       const inp = inputTime();
@@ -249,49 +271,40 @@ module.exports = function instrument({ toleranceMs }) {
       qa.casts.push(rec);
       renderHud();
       return out;
-    };
-    // Overload misfire (from the game loop, or from a release past the deadline).
-    const origMisfire = window.commitOverloadMisfire;
-    if (typeof origMisfire === 'function') {
-      window.commitOverloadMisfire = function (...args) {
+    });
+    // Some older file-only builds have no MP3 asset manager. Only skip MP3-specific
+    // hooks for those builds; an existing manager must be fully instrumented.
+    if (a) {
+      for (const name of ['has', 'summary']) {
+        if (typeof a[name] !== 'function') throw new Error(`audioAssets.${name} is missing`);
+      }
+      if (!a.entries || typeof a.entries[Symbol.iterator] !== 'function') throw new Error('audioAssets.entries is not iterable');
+      installHook(window, 'commitOverloadMisfire', 'window.commitOverloadMisfire', (orig) => function (...args) {
         const c = state.activeCast;
-        if (!c) return origMisfire.apply(this, args);
-        return runOp('overload', { card: c.card.id, index: c.__qa ? c.__qa.index : null, assetReady: assetReady(c.card.id) }, () => origMisfire.apply(this, args));
-      };
-    }
-    // Sound entry points that are also called straight from click handlers (codex previews, relics).
-    try {
+        if (!c) return orig.apply(this, args);
+        return runOp('overload', { card: c.card.id, index: c.__qa ? c.__qa.index : null, assetReady: assetReady(c.card.id) }, () => orig.apply(this, args));
+      });
       for (const [name, type] of [['playRelic', 'relic'], ['playInstantCard', 'instantSound'], ['playCardHit', 'cardHitSound']]) {
-        const orig = audio[name];
-        if (typeof orig !== 'function') continue;
-        audio[name] = function (...args) {
+        installHook(audio, name, `audio.${name}`, (orig) => function (...args) {
           const item = name === 'playCardHit' ? args[1] : args[0];
           const id = item && item.id;
           return runOp(type, { card: id, assetReady: assetReady(id), wantsPeak: name === 'playCardHit' ? !!args[0] : true }, () => orig.apply(this, args));
-        };
+        });
       }
-    } catch (_) {}
-    // What the game asked the asset player for: the requested start time against the context
-    // clock (how late the call was) and whether a clip was actually started.
-    try {
-      const a = assets();
-      if (a && typeof a.play === 'function') {
-        const origPlay = a.play;
-        a.play = function (id, opts = {}) {
-          const ctxTime = this.ctx ? this.ctx.currentTime : null;
-          const out = origPlay.call(this, id, opts);
-          const call = { id, when: opts.when || 0, ctxTime, requestedLateMs: opts.when > 0 && ctxTime !== null ? (ctxTime - opts.when) * 1000 : null, fromAttack: !!opts.fromAttack, attackMs: opts.fromAttack && typeof this.attackTime === 'function' ? this.attackTime(id) * 1000 : 0, returned: out };
-          if (currentOp) (currentOp.plays = currentOp.plays || []).push(call);
-          return out;
-        };
-      }
-    } catch (_) {}
+      // Log what the game requested as well as what reached the real buffer source.
+      installHook(a, 'play', 'audioAssets.play', (origPlay) => function (id, opts = {}) {
+        const ctxTime = this.ctx ? this.ctx.currentTime : null;
+        const out = origPlay.call(this, id, opts);
+        const call = { id, when: opts.when || 0, ctxTime, requestedLateMs: opts.when > 0 && ctxTime !== null ? (ctxTime - opts.when) * 1000 : null, fromAttack: !!opts.fromAttack, attackMs: opts.fromAttack && typeof this.attackTime === 'function' ? this.attackTime(id) * 1000 : 0, returned: out };
+        if (currentOp) (currentOp.plays = currentOp.plays || []).push(call);
+        return out;
+      });
+    }
     qa.assetStatus = () => {
       const a = assets();
       if (!a) return null;
       const { status, reason, loaded: fetched, decoded } = a.summary();
       return { status, reason, fetched, decoded, protocol: location.protocol };
     };
-    qa.hooked = true;
-  });
+  }
 };

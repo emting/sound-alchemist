@@ -7,7 +7,7 @@
 //
 // The checks are not tuned to pass: results are written to qa/results/ either way.
 const { test, expect } = require('@playwright/test');
-const { TOLERANCE_MS, CPU_RATE, sleep, openGame, applyCpuThrottle, checkOverflow, analyseCasts, writeResult, audioSinkInfo, audioClockStats, HTTP, gameUrl, pageErrors, assetStatus, analyseMp3 } = require('../lib/harness');
+const { TOLERANCE_MS, CPU_RATE, sleep, openGame, waitForHooks, applyCpuThrottle, checkOverflow, analyseCasts, writeResult, audioSinkInfo, audioClockStats, HTTP, gameUrl, pageErrors, assetStatus, analyseMp3 } = require('../lib/harness');
 const { castOnce } = require('../lib/bot');
 const { playRun } = require('../lib/bot');
 
@@ -104,6 +104,7 @@ test(`3 Act Bosses under ${CPU_RATE}x CPU throttle: Peak registration within ±$
   const audioSink = audioSinkInfo(); // while the page is still producing audio
   await sleep(1500);
 
+  await waitForHooks(page);
   const casts = await page.evaluate(() => window.__qa.casts);
   const analysis = analyseCasts(casts, TOLERANCE_MS, attempts.flatMap((a) => a.ext));
   const result = {
@@ -157,6 +158,10 @@ test(`MP3 path over http under ${CPU_RATE}x CPU throttle: overloads, codex previ
   steps.push(await castOnce(page, 0));
   const assetsAfterFirstCast = await assetStatus(page);
   await page.waitForFunction(() => window.__qa.assetStatus().decoded === 40, null, { timeout: 60000 });
+  // Exercise a decoded off-Peak deliberately on a fresh run; the later sequence
+  // can be cut short by game-over, stun, or an unaffordable hand.
+  await freshGame();
+  steps.push(await castOnce(page, -550));
   const previews = {};
   for (const [key, filter, sel] of [['cards', 'all', '.btn-preview-card'], ['relics', 'relics', '.btn-preview-relic']]) {
     await freshGame();
@@ -181,6 +186,7 @@ test(`MP3 path over http under ${CPU_RATE}x CPU throttle: overloads, codex previ
     await sleep(1300); // past the 1s overload stun
   }
 
+  await waitForHooks(page);
   const ops = await page.evaluate(() => window.__qa.ops);
   const result = {
     throttle, gameUrl: await gameUrl(), assetsAfterFirstCast, assets: await assetStatus(page), previews, relicsBought,
@@ -197,8 +203,14 @@ test(`MP3 path over http under ${CPU_RATE}x CPU throttle: overloads, codex previ
   writeResult('mp3-path.json', result);
   expect.soft(result.assets, 'all MP3 assets fetched and decoded over http').toMatchObject({ status: 'ready', fetched: 40, decoded: 40 });
   expect.soft(result.mp3.violations, 'MP3 sources per sound: Peak release 1, off-Peak 0, overload 0, instant card 1, relic 1').toEqual({ peakReleaseNot1: 0, offPeakReleaseNot0: 0, overloadNot0: 0, instantCardNot1: 0, relicNot1: 0, unattributed: 0 });
-  expect.soft(result.mp3.overload.count, 'overload misfires exercised').toBeGreaterThan(0);
+  expect.soft(result.mp3.peakRelease.assetReady, 'decoded Peak releases exercised').toBeGreaterThan(0);
+  expect.soft(result.mp3.offPeakRelease.assetReady, 'decoded off-Peak releases exercised').toBeGreaterThan(0);
+  expect.soft(result.mp3.overload.assetReady, 'decoded overload misfires exercised').toBeGreaterThan(0);
+  expect.soft(relicsBought, 'one shop relic was purchased').toBe(1);
   expect.soft(previews, 'codex lists every card and relic').toEqual({ cards: 30, relics: 10 });
-  expect.soft(result.codex.cardPreviews.filter((p) => p.assetReady && p.mp3 !== 1), 'codex card previews start exactly one MP3').toEqual([]);
+  expect.soft(result.codex.cardPreviews, 'observed each card preview').toHaveLength(previews.cards);
+  expect.soft(result.codex.relicPreviews, 'observed each relic preview and one purchase').toHaveLength(previews.relics + 1);
+  expect.soft(result.codex.cardPreviews.filter((p) => !p.assetReady || p.mp3 !== 1), 'every card preview starts exactly one decoded MP3').toEqual([]);
+  expect.soft(result.codex.relicPreviews.filter((p) => !p.assetReady || p.mp3 !== 1), 'every relic preview and purchase starts exactly one decoded MP3').toEqual([]);
   expect.soft(pageErrors(page), 'no page errors, console errors or failed requests').toEqual([]);
 });
