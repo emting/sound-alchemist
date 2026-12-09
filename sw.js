@@ -1,10 +1,11 @@
 // Bump this version whenever the packed audio files or manifest change.
 const PREFIX = 'sound-alchemist:' + self.registration.scope + ':';
-const CACHE = PREFIX + 'v3';
+const CACHE = PREFIX + 'v4';
 const HOME = new URL('index.html', self.registration.scope).href;
 const GAME = new URL('sound_alchemist.html', self.registration.scope).href;
 const AUDIO = new URL('assets/audio/', self.registration.scope).href;
 const STYLES = new URL('assets/css/tailwind.css', self.registration.scope).href;
+const HOT_JS = new URL('assets/js/hot-loop.js', self.registration.scope).href;
 const CJK_FONT = new URL('assets/fonts/noto-sans-tc.woff2', self.registration.scope).href;
 
 async function priorCaches() {
@@ -35,7 +36,7 @@ async function refreshCachedAudio(cache) {
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll([HOME, GAME, STYLES, CJK_FONT]);
+    await cache.addAll([HOME, GAME, STYLES, HOT_JS, CJK_FONT]);
     await refreshCachedAudio(cache);
     await self.skipWaiting();
   })());
@@ -102,7 +103,7 @@ self.addEventListener('fetch', event => {
     } else if (path === GAME) {
       event.respondWith(networkFirst(request, GAME));
     }
-  } else if (path === STYLES || path === CJK_FONT) {
+  } else if (path === STYLES || path === HOT_JS || path === CJK_FONT) {
     event.respondWith(networkFirst(request, path));
   } else if (path.startsWith(AUDIO) && !request.headers.has('Range')) {
     event.respondWith(cacheFirst(request));

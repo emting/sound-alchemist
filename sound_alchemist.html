@@ -842,7 +842,14 @@
     </div>
   </div>
 
+  <script src="assets/js/hot-loop.js"></script>
   <script>
+    const HOT = window.SoundAlchemistHot;
+    const hotBuffers = HOT.createHotScratchBuffers();
+    const audioClockHot = HOT.createAudioClockHotState();
+    const feelState = HOT.createFeelState();
+    const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+
     // =========================================================================
     // 1. COMPLETE GROUNDED DATASET: 30 STARTER CARDS & 10 ACOUSTIC RELICS
     // =========================================================================
@@ -1819,6 +1826,9 @@
       LOOKAHEAD: 0.12,     // s: cues are scheduled this far ahead of their deadline
       SCHEDULE_LEAD: 0.02, // s: lead for sounds started by a player input
       GRACE_MS: 34,        // ms: a passed deadline waits this long for queued inputs
+      PARRY_COYOTE_SEC: HOT.PARRY_COYOTE_SEC,       // s: 85ms parry trailing coyote window
+      PARRY_COYOTE_MS: HOT.PARRY_COYOTE_SEC * 1000, // ms: enemy strike holds this long for coyote parry
+      OVERLOAD_COYOTE_SEC: HOT.OVERLOAD_COYOTE_SEC, // s: 65ms overload cliff coyote window
       TELEGRAPH_LEAD: 1.35,
       latency: 0,
       lastHeard: -Infinity,
@@ -1949,14 +1959,9 @@
       },
 
       // iOS Safari can report 'running' with a frozen currentTime after an interruption.
+      // Zero-allocation stall check via src/hot/audio-sync.hot.ts.
       watchStall(c) {
-        const perfNow = performance.now();
-        const ref = this.stallRef;
-        if (c.state !== 'running' || !ref || ref.t !== c.currentTime) {
-          this.stallRef = { t: c.currentTime, perf: perfNow };
-        } else if (perfNow - ref.perf > 400 && perfNow - this.lastKickPerf > 2000) {
-          this.stallRef = null;
-          this.lastKickPerf = perfNow;
+        if (HOT.watchAudioStallHot(audioClockHot, c.state === 'running', c.currentTime, performance.now())) {
           this.kicked = true;
           try {
             c.suspend().then(() => this.recover(), () => this.recover());
@@ -1991,12 +1996,12 @@
         return startsAt - at;
       },
 
+      parryWindowKind(e, t) {
+        return HOT.evaluateEnemyParryWindowHot(e, t, this.lastTick, state.bulletTimeRemaining, this.PARRY_COYOTE_SEC);
+      },
+
       isParryOpen(e, t) {
-        const scale = state.bulletTimeRemaining > 0 ? 0.45 : 1.0;
-        const strikeAt = e.strikeAt != null ? e.strikeAt
-          : (this.lastTick != null ? this.lastTick + e.attackTimer / scale : Infinity);
-        if (t > strikeAt) return false;
-        return (e.telegraphing || e.cuePending) && t >= e.cueAt;
+        return this.parryWindowKind(e, t) > 0;
       },
 
       tickCast(now) {
@@ -2007,14 +2012,15 @@
           this.overloadCue = null;
         }
         if (!cast) return;
+        const overloadDeadline = cast.overloadAt + this.OVERLOAD_COYOTE_SEC;
         const c = audio.ctx;
-        if (c && !this.overloadCue && cast.overloadAt - c.currentTime <= this.LOOKAHEAD) {
+        if (c && !this.overloadCue && overloadDeadline - c.currentTime <= this.LOOKAHEAD) {
           this.overloadCue = {
             cast,
-            nodes: audio.playSadTrombone(1.2, null, state.timbreMode === 'stylized', cast.overloadAt)
+            nodes: audio.playSadTrombone(1.2, null, state.timbreMode === 'stylized', overloadDeadline)
           };
         }
-        if (now <= cast.overloadAt) return;
+        if (now <= overloadDeadline) return;
         if (cast.overloadSeenPerf == null) {
           cast.overloadSeenPerf = performance.now();
         } else if (performance.now() - cast.overloadSeenPerf >= this.GRACE_MS) {
@@ -2023,33 +2029,42 @@
       },
 
       tickEnemies(now, dt) {
+        const perfNow = performance.now();
+        HOT.stepEnemiesAudioClockHot(
+          state.enemies,
+          now,
+          dt,
+          perfNow,
+          state.bulletTimeRemaining,
+          this.TELEGRAPH_LEAD,
+          this.LOOKAHEAD,
+          this.PARRY_COYOTE_MS,
+          hotBuffers.clearIndices,
+          hotBuffers.telegraphIndices,
+          hotBuffers.telegraphLeads,
+          hotBuffers.strikeIndices,
+          hotBuffers.audioCounts
+        );
+        const clearCount = hotBuffers.audioCounts[0];
+        for (let i = 0; i < clearCount; i++) {
+          const e = state.enemies[hotBuffers.clearIndices[i]];
+          if (e) this.clearEnemy(e);
+        }
         const scale = state.bulletTimeRemaining > 0 ? 0.45 : 1.0;
-        state.enemies.slice().forEach(e => {
+        const teleCount = hotBuffers.audioCounts[1];
+        for (let i = 0; i < teleCount; i++) {
+          const e = state.enemies[hotBuffers.telegraphIndices[i]];
+          if (e) e.attackTimer += this.telegraph(e, now, hotBuffers.telegraphLeads[i]) * scale;
+        }
+        const strikeCount = hotBuffers.audioCounts[2];
+        for (let i = 0; i < strikeCount; i++) {
           if (state.gameOver) return;
-          if (e.stunTimer > 0) {
-            this.clearEnemy(e);
-            return;
-          }
-          e.attackTimer -= dt * scale;
-          if (e.cuePending && now >= e.cueAt) {
-            e.cuePending = false;
-            e.telegraphing = true;
-          }
-          if (!e.telegraphing && !e.cuePending) {
-            const lead = (e.attackTimer - this.TELEGRAPH_LEAD) / scale;
-            if (lead <= this.LOOKAHEAD) {
-              e.attackTimer += this.telegraph(e, now, lead) * scale;
-            }
-          }
-          if (e.attackTimer > 0) return;
-          if (e.strikeAt == null) {
-            e.strikeAt = now + e.attackTimer / scale;
-            e.strikeSeenPerf = performance.now();
-          } else if (performance.now() - e.strikeSeenPerf >= this.GRACE_MS) {
+          const e = state.enemies[hotBuffers.strikeIndices[i]];
+          if (e) {
             this.clearEnemy(e);
             resolveEnemyStrike(e);
           }
-        });
+        }
       },
 
       tick() {
@@ -2133,6 +2148,16 @@
       bulletTimeRemaining: 0,
       stunRemaining: 0,
       screenShake: 0,
+      hitstopRemaining: 0,
+      impactFrameRemaining: 0,
+      impactFrameDuration: 0.032,
+      impactFrameColor: '#fde047',
+      impactFrameX: 0.5,
+      impactFrameY: 0.5,
+      coyoteParries: 0,
+      coyoteReleases: 0,
+      hitstopCount: 0,
+      impactFrameCount: 0,
       ownedRelics: ['R01', 'R02', 'R03', 'R06'],
       deckPreset: 'balanced',
       masterDeck: [],
@@ -2228,8 +2253,42 @@
       state.totalCasts = saved.totalCasts;
       state.peakHits = saved.peakHits;
       state.stunRemaining = 0;
-      state.activeCast = null;
+      state.hitstopRemaining = 0;
+      state.impactFrameRemaining = 0;
+      cancelActiveCast();
       state.tutorialSnapshot = null;
+    }
+
+    function triggerImpactFeel(hitstopSec, impactSec, color = '#fde047', xRatio = 0.5, yRatio = 0.5) {
+      if (hitstopSec > 0) {
+        state.hitstopRemaining = Math.max(state.hitstopRemaining, hitstopSec);
+        feelState.hitstopRemaining = state.hitstopRemaining;
+        state.hitstopCount += 1;
+      }
+      if (impactSec > 0) {
+        state.impactFrameRemaining = Math.max(state.impactFrameRemaining, impactSec);
+        state.impactFrameDuration = impactSec;
+        state.impactFrameColor = color;
+        state.impactFrameX = xRatio;
+        state.impactFrameY = yRatio;
+        feelState.impactFrameRemaining = state.impactFrameRemaining;
+        feelState.impactFrameDuration = impactSec;
+        feelState.impactFrameX = xRatio;
+        feelState.impactFrameY = yRatio;
+        state.impactFrameCount += 1;
+      }
+    }
+
+    function cancelActiveCast() {
+      const hadCast = !!state.activeCast;
+      state.activeCast = null;
+      if (audioClock.overloadCue) {
+        audioClock.cancel(audioClock.overloadCue.nodes);
+        audioClock.overloadCue = null;
+      }
+      if (hadCast) {
+        resetReleaseButtonUI();
+      }
     }
 
     function spawnInitialWave() {
@@ -2590,14 +2649,12 @@
     }
 
     function getPrimaryTargetInLane(laneIndex) {
-      const inLane = state.enemies.filter(e => e.lane === laneIndex).sort((a, b) => a.x - b.x);
-      if (inLane.length > 0) return inLane[0];
-      const allSorted = [...state.enemies].sort((a, b) => a.x - b.x);
-      return allSorted[0] || null;
+      const idx = HOT.findPrimaryTargetIndexHot(state.enemies, laneIndex);
+      return idx >= 0 ? state.enemies[idx] : null;
     }
 
     function initiateCardCast(handIndex) {
-      if (state.gameOver) return;
+      if (state.gameOver || state.awaitingStart || state.rewardPending) return;
       if (state.tutorialStep === 1) {
         showToast('先切換到右聲道，再開始練習出牌。');
         return;
@@ -2684,12 +2741,18 @@
       // clock. They differ only when the audio clock stalled; either one on the peak counts.
       const releasedAt = audioClock.inputTime(state.activeCast);
       const heardAt = audioClock.inputTime();
-      if (Math.min(releasedAt, heardAt) > overloadAt) {
+      const earliestRelease = Math.min(releasedAt, heardAt);
+      const overloadCutoff = overloadAt + audioClock.OVERLOAD_COYOTE_SEC;
+      if (earliestRelease > overloadCutoff) {
         commitOverloadMisfire();
         return;
       }
-      const diff = Math.min(...[releasedAt, heardAt].map(t => Math.abs(Math.max(0, t - startAt) - peakTime)));
-      const isPeak = diff <= windowSec;
+      const isCoyoteRelease = earliestRelease > overloadAt;
+      const diff = Math.min(
+        Math.abs(Math.max(0, releasedAt - startAt) - peakTime),
+        Math.abs(Math.max(0, heardAt - startAt) - peakTime)
+      );
+      const isPeak = !isCoyoteRelease && diff <= windowSec;
       const pan = state.selectedLane === 0 ? -0.8 : (state.selectedLane === 2 ? 0.8 : 0.0);
 
       state.activeCast = null;
@@ -2698,6 +2761,9 @@
       if (isPeak) {
         state.peakHits += 1;
         state.screenShake = 0.25;
+      } else if (isCoyoteRelease) {
+        state.coyoteReleases += 1;
+        spawnFloatingText(0.5, 0.16, '⚡ 容錯釋放! 險避過載', '#38bdf8');
       }
       resetReleaseButtonUI();
 
@@ -2885,6 +2951,9 @@
       const finalDmg = nums.dmg;
       const beamColor = card.faction === '混沌諧星流' ? '#c084fc' : (card.faction === '重工星艦流' ? '#fbbf24' : (card.faction === '古樂共鳴流' ? '#34d399' : '#38bdf8'));
 
+      let impactX = 0.5;
+      let impactY = 0.5;
+      let hitAny = false;
       targets.forEach(e => {
         if (card.pullCenter) {
           e.lane = 1;
@@ -2892,6 +2961,12 @@
         const ey = getLaneYRatio(e.lane) + (e.yOffset || 0);
         if (finalDmg > 0) {
           e.hp -= finalDmg;
+          e.hitFlashTimer = isPeak ? 0.11 : 0.06;
+          if (!hitAny) {
+            hitAny = true;
+            impactX = e.x;
+            impactY = ey;
+          }
           state.soundBeams.push({
             x1: 0.13,
             y1: 0.52,
@@ -2910,6 +2985,7 @@
         if (card.stun && (isPeak || card.id === 'A05' || card.id === 'F02')) {
           e.stunTimer = Math.max(e.stunTimer, e.isBoss ? card.stun * 0.6 : card.stun);
           e.telegraphing = false;
+          audioClock.clearEnemy(e);
         }
         if (card.knockback && (isPeak || card.id === 'S07')) {
           const kbScale = e.isBoss ? 0.35 : 1.0;
@@ -2917,22 +2993,47 @@
         }
       });
 
+      const killsBefore = state.totalKills;
       cleanupDeadEnemies(card.refundOnKill);
+      const scoredKill = state.totalKills > killsBefore;
+      if (isPeak && (hitAny || card.charge > 0.01)) {
+        const heavy = card.cost >= 2 || scoredKill;
+        triggerImpactFeel(heavy ? 0.065 : 0.045, 0.032, '#fde047', impactX, impactY);
+      } else if (scoredKill && hitAny) {
+        triggerImpactFeel(0.040, 0.024, beamColor, impactX, impactY);
+      }
     }
 
     function cleanupDeadEnemies(refundOnKill = false) {
       if (state.gameOver) return;
-      let killed = 0;
-      state.enemies = state.enemies.filter(e => {
-        if (e.hp <= 0) {
-          killed++;
+      const killed = HOT.compactDeadEnemiesHot(
+        state.enemies,
+        hotBuffers.deadX,
+        hotBuffers.deadY,
+        hotBuffers.deadBoss
+      );
+      if (killed > 0) {
+        let bossKilled = false;
+        let lastX = 0.5;
+        let lastY = 0.5;
+        const reported = Math.min(killed, hotBuffers.deadX.length);
+        for (let i = 0; i < reported; i++) {
+          const isBoss = hotBuffers.deadBoss[i] === 1;
+          lastX = hotBuffers.deadX[i];
+          lastY = hotBuffers.deadY[i];
           state.totalKills += 1;
-          state.gold += e.isBoss ? 45 : 12;
-          spawnParticles(e.x, getLaneYRatio(e.lane) + (e.yOffset || 0), '#10b981', e.isBoss ? 32 : 18);
-          return false;
+          state.gold += isBoss ? 45 : 12;
+          if (isBoss) bossKilled = true;
+          spawnParticles(lastX, lastY, '#10b981', isBoss ? 32 : 18);
         }
-        return true;
-      });
+        if (killed > reported) {
+          state.totalKills += killed - reported;
+          state.gold += (killed - reported) * 12;
+        }
+        if (bossKilled) {
+          triggerImpactFeel(0.085, 0.036, '#fde047', lastX, lastY);
+        }
+      }
       if (killed > 0 && state.timbreMode === 'natural') {
         state.resonanceCharge += killed * 0.5;
         let killMana = 0;
@@ -2953,34 +3054,58 @@
     }
 
     function handleParryInput(shieldType) {
-      if (state.gameOver) return;
+      if (state.gameOver || state.awaitingStart || state.rewardPending) return;
       const parryAt = audioClock.inputTime();
-      const matching = state.enemies.filter(e => e.weakness === shieldType && audioClock.isParryOpen(e, parryAt));
+      const matching = [];
+      let usedCoyote = false;
+      for (let i = 0; i < state.enemies.length; i++) {
+        const e = state.enemies[i];
+        if (e.weakness !== shieldType) continue;
+        const kind = audioClock.parryWindowKind(e, parryAt);
+        if (kind > 0) {
+          matching.push(e);
+          if (kind === 2) usedCoyote = true;
+        }
+      }
       if (matching.length > 0) {
         audio.playShieldParry(shieldType, true);
         state.screenShake = 0.18;
+        if (usedCoyote) state.coyoteParries += 1;
         const blindBonus = state.blindMode ? 2 : 1;
         const reflectDmg = 12 * blindBonus;
         if (state.blindMode) {
           state.gold += 10;
         }
-        setTelemetry(`${SHIELD_NAMES[shieldType]} ${state.blindMode ? '盲聽完美彈反!' : '完美彈反'}`, '盾牌格擋 (93)');
-        matching.forEach(e => {
+        setTelemetry(
+          `${SHIELD_NAMES[shieldType]} ${state.blindMode ? '盲聽完美彈反!' : (usedCoyote ? '容錯彈反!' : '完美彈反')}`,
+          '盾牌格擋 (93)'
+        );
+        let impactX = 0.3;
+        let impactY = 0.5;
+        for (let i = 0; i < matching.length; i++) {
+          const e = matching[i];
           audioClock.clearEnemy(e);
           e.telegraphing = false;
           e.attackTimer = e.attackMax;
           e.hp -= reflectDmg;
+          e.hitFlashTimer = 0.12;
           e.x = Math.min(0.92, e.x + (e.isBoss ? 0.04 : 0.08));
           const ey = getLaneYRatio(e.lane) + (e.yOffset || 0);
+          if (i === 0) {
+            impactX = e.x;
+            impactY = ey;
+          }
           spawnParticles(e.x, ey, SHIELD_COLORS[shieldType], 20);
-          spawnFloatingText(e.x, ey - 0.06, `${state.blindMode ? '盲聽彈反!' : '完美格擋!'} -${reflectDmg}`, SHIELD_COLORS[shieldType]);
+          const parryLabel = state.blindMode ? '盲聽彈反!' : (usedCoyote ? '⚡ 容錯彈反!' : '完美格擋!');
+          spawnFloatingText(e.x, ey - 0.06, `${parryLabel} -${reflectDmg}`, SHIELD_COLORS[shieldType]);
 
           if (e.isBoss) {
             const curIdx = SHIELD_TYPES.indexOf(e.weakness);
             e.weakness = SHIELD_TYPES[(curIdx + 1) % 3];
             spawnFloatingText(e.x, ey - 0.12, `頭目相位切換 -> ${SHIELD_NAMES[e.weakness]}`, '#f43f5e');
           }
-        });
+        }
+        triggerImpactFeel(0.055, 0.032, SHIELD_COLORS[shieldType], impactX, impactY);
         state.armor += 5 * blindBonus;
         state.combo += 1;
         if (state.combo > state.maxCombo) state.maxCombo = state.combo;
@@ -3000,8 +3125,7 @@
 
     function triggerGameOver(isVictory = false) {
       state.gameOver = true;
-      state.activeCast = null;
-      resetReleaseButtonUI();
+      cancelActiveCast();
       saveBestRecord();
 
       const iconBadge = document.getElementById('goIconBadge');
@@ -3074,6 +3198,16 @@
       state.totalKills = 0;
       state.totalCasts = 0;
       state.peakHits = 0;
+      state.hitstopRemaining = 0;
+      state.impactFrameRemaining = 0;
+      state.screenShake = 0;
+      state.bulletTimeRemaining = 0;
+      state.stunRemaining = 0;
+      state.coyoteParries = 0;
+      state.coyoteReleases = 0;
+      state.hitstopCount = 0;
+      state.impactFrameCount = 0;
+      cancelActiveCast();
       setStartOverlay(false);
       hideTutorialCoach();
       buildMasterDeckFromPreset();
@@ -4071,9 +4205,11 @@
       const keyChar = e.weakness === 'metal' ? 'Q' : (e.weakness === 'crystal' ? 'W' : 'E');
       const bob = Math.sin(nowSec * 5 + (e.animSeed || 0)) * (e.isBoss ? 4.5 : 3.0);
       const scale = e.isBoss ? 1.48 : 1.0;
+      const hitFlashing = (e.hitFlashTimer || 0) > 0;
+      const jitterX = hitFlashing && state.hitstopRemaining > 0 ? ((nowSec * 1200) % 2 > 1 ? 2.5 : -2.5) : 0;
 
       ctx.save();
-      ctx.translate(ex, ey + bob);
+      ctx.translate(ex + jitterX, ey + bob);
 
       // Shadow under monster
       ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
@@ -4274,10 +4410,70 @@
         ctx.font = '700 10px "JetBrains Mono", monospace';
         ctx.fillText(`☠ DoT:${e.dotStacks}`, ex, ey + (e.isBoss ? 52 : 41));
       }
+      if (hitFlashing) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.85, (e.hitFlashTimer || 0) * 8);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex + jitterX, ey + bob, 24 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
       if (e.stunTimer > 0) {
         ctx.fillStyle = '#38bdf8';
         ctx.font = `800 10px ${canvasCjkFamilies}, sans-serif`;
         ctx.fillText(`❄️ 冰封/暈眩 ${e.stunTimer.toFixed(1)}s`, ex, nameplateY - 6);
+      }
+      ctx.restore();
+    }
+
+    function drawImpactFrameOverlay(w, h) {
+      if (state.impactFrameRemaining <= 0) return;
+      const dur = state.impactFrameDuration || 0.032;
+      const progress = 1 - Math.max(0, Math.min(1, state.impactFrameRemaining / dur));
+      const reduced = reducedMotionQuery.matches;
+      const cx = w * (state.impactFrameX || 0.5);
+      const cy = h * (state.impactFrameY || 0.5);
+      const maxR = Math.hypot(w, h);
+
+      ctx.save();
+      if (progress < 0.5) {
+        // Frame 1: high-contrast obsidian + stark white flash & radial speedlines
+        if (!reduced) {
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.globalAlpha = reduced ? 0.22 : 0.85;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 46 + progress * 90, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = reduced ? 1.5 : 2.6;
+        ctx.beginPath();
+        const rayCos = hotBuffers.impactRayCos;
+        const raySin = hotBuffers.impactRaySin;
+        const rayCount = rayCos.length;
+        for (let i = 0; i < rayCount; i++) {
+          const innerR = i % 2 === 0 ? 34 : 58;
+          ctx.moveTo(cx + rayCos[i] * innerR, cy + raySin[i] * innerR);
+          ctx.lineTo(cx + rayCos[i] * maxR, cy + raySin[i] * maxR);
+        }
+        ctx.stroke();
+      } else {
+        // Frame 2: accent tint flash decaying back into full-color scene
+        const fade = Math.max(0, 1 - (progress - 0.5) * 2);
+        ctx.globalAlpha = (reduced ? 0.14 : 0.45) * fade;
+        ctx.fillStyle = state.impactFrameColor || '#fde047';
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.globalAlpha = (reduced ? 0.25 : 0.75) * fade;
+        ctx.strokeStyle = state.impactFrameColor || '#fde047';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 36 + progress * 140, 0, Math.PI * 2);
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -4287,78 +4483,94 @@
     function updateGame(dt) {
       if (state.gameOver) return;
 
-      if (state.screenShake > 0) {
-        state.screenShake = Math.max(0, state.screenShake - dt);
-      }
-      if (state.bulletTimeRemaining > 0) {
-        state.bulletTimeRemaining = Math.max(0, state.bulletTimeRemaining - dt);
+      feelState.screenShake = state.screenShake;
+      feelState.bulletTimeRemaining = state.bulletTimeRemaining;
+      feelState.stunRemaining = state.stunRemaining;
+      feelState.hitstopRemaining = state.hitstopRemaining;
+      feelState.impactFrameRemaining = state.impactFrameRemaining;
+
+      const feelFlags = HOT.stepFeelTimersHot(feelState, dt);
+      state.screenShake = feelState.screenShake;
+      state.bulletTimeRemaining = feelState.bulletTimeRemaining;
+      state.stunRemaining = feelState.stunRemaining;
+      state.hitstopRemaining = feelState.hitstopRemaining;
+      state.impactFrameRemaining = feelState.impactFrameRemaining;
+
+      if (feelFlags & 1) {
         updateHUD();
       }
-      if (state.stunRemaining > 0) {
-        state.stunRemaining = Math.max(0, state.stunRemaining - dt);
-      }
 
+      // Audio clock NEVER freezes during hitstop — preserves exact Web Audio timing.
       audioClock.tick();
       if (state.gameOver) return;
 
+      const hitstopActive = (feelFlags & 2) !== 0;
       const enemyTimeScale = state.bulletTimeRemaining > 0 ? 0.45 : 1.0;
-      const eDt = dt * enemyTimeScale;
+      const eDt = hitstopActive ? 0 : dt * enemyTimeScale;
+      const combatDt = hitstopActive ? 0 : dt;
 
-      state.enemies.forEach(e => {
-        const ey = getLaneYRatio(e.lane) + (e.yOffset || 0);
-        if (e.dotStacks > 0) {
-          e.dotTimer += dt;
-          if (e.dotTimer >= 1.0) {
-            e.dotTimer = 0;
-            const dotBonus = hasRelic('R08') ? 4 : 0;
-            const dmg = e.dotStacks + dotBonus;
-            e.hp -= dmg;
-            spawnFloatingText(e.x, ey - 0.04, `毒/雷 -${dmg}`, '#a855f7');
-            if (hasRelic('R08')) {
-              state.enemies.forEach(other => {
-                if (other.id !== e.id) {
-                  other.hp -= 3;
-                  state.lightningArcs.push({
-                    x1: e.x,
-                    y1: ey,
-                    x2: other.x,
-                    y2: getLaneYRatio(other.lane) + (other.yOffset || 0),
-                    alpha: 1.0
-                  });
-                }
-              });
-            }
-          }
-        }
+      const hasR08 = hasRelic('R08');
+      const hasR09 = hasRelic('R09');
+      const malletIdx = HOT.stepEnemiesCombatHot(
+        state.enemies,
+        combatDt,
+        eDt,
+        hasR08,
+        hasR09,
+        state.malletUsedThisWave,
+        hotBuffers.dotIndices,
+        hotBuffers.dotDamages,
+        hotBuffers.arcFromIndices,
+        hotBuffers.arcToIndices,
+        hotBuffers.combatCounts
+      );
 
-        if (e.stunTimer > 0) {
-          e.stunTimer = Math.max(0, e.stunTimer - dt);
-          return;
-        }
+      const dotCount = hotBuffers.combatCounts[0];
+      for (let i = 0; i < dotCount; i++) {
+        const e = state.enemies[hotBuffers.dotIndices[i]];
+        if (!e) continue;
+        const ey = HOT.getLaneYRatioHot(e.lane) + (e.yOffset || 0);
+        spawnFloatingText(e.x, ey - 0.04, `毒/雷 -${hotBuffers.dotDamages[i]}`, '#a855f7');
+      }
 
-        if (e.x > 0.20) {
-          e.x -= e.speed * eDt;
-        } else if (hasRelic('R09') && !state.malletUsedThisWave) {
-          state.malletUsedThisWave = true;
-          e.x = 0.46;
-          e.stunTimer = 2.0;
-          e.hp -= 12;
+      const arcCount = hotBuffers.combatCounts[1];
+      for (let i = 0; i < arcCount; i++) {
+        const fromE = state.enemies[hotBuffers.arcFromIndices[i]];
+        const toE = state.enemies[hotBuffers.arcToIndices[i]];
+        if (!fromE || !toE) continue;
+        state.lightningArcs.push({
+          x1: fromE.x,
+          y1: HOT.getLaneYRatioHot(fromE.lane) + (fromE.yOffset || 0),
+          x2: toE.x,
+          y2: HOT.getLaneYRatioHot(toE.lane) + (toE.yOffset || 0),
+          alpha: 1.0
+        });
+      }
+
+      if (malletIdx >= 0) {
+        state.malletUsedThisWave = true;
+        const e = state.enemies[malletIdx];
+        if (e) {
+          audioClock.clearEnemy(e);
+          const ey = HOT.getLaneYRatioHot(e.lane) + (e.yOffset || 0);
           state.screenShake = 0.22;
+          triggerImpactFeel(0.050, 0.028, '#f59e0b', e.x, ey);
           audio.playShieldParry('metal', true);
           setTelemetry('打地鼠木槌聲 (敲頭聲 11)', '傳說遺物 R09 觸發');
           spawnFloatingText(e.x, ey - 0.06, `綜藝打地鼠槌! 震退+暈眩`, '#f59e0b');
         }
-
-        // Attack countdown, telegraph and strike run on the audio clock (audioClock.tickEnemies).
-      });
+      }
 
       cleanupDeadEnemies(false);
     }
+
+    const LANE_LABELS = ['LEFT CHANNEL · 左聲道 (-0.8)', 'CENTER CHANNEL · 中央聲道 (0.0)', 'RIGHT CHANNEL · 右聲道 (+0.8)'];
 
     function drawGame(dt) {
       const w = canvas.width / window.devicePixelRatio;
       const h = canvas.height / window.devicePixelRatio;
       const nowSec = performance.now() / 1000;
+      const visualDt = state.hitstopRemaining > 0 ? 0 : dt;
       ctx.clearRect(0, 0, w, h);
 
       ctx.save();
@@ -4436,23 +4648,20 @@
         ctx.beginPath();
         const sampleCount = timeData.length;
         const sliceW = w / sampleCount;
-        let sumSq = 0;
         for (let i = 0; i < sampleCount; i++) {
           const v = (timeData[i] - 128) / 128;
-          sumSq += v * v;
           const wy = h * 0.52 + v * 75;
           if (i === 0) ctx.moveTo(0, wy);
           else ctx.lineTo(i * sliceW, wy);
         }
         ctx.stroke();
         ctx.restore();
-        liveRms = Math.sqrt(sumSq / sampleCount);
+        liveRms = HOT.computeTimeDomainRmsHot(timeData);
       }
 
       // 3. Draw 3 Ornate Stereo Acoustic Tracks (L -0.8, C 0.0, R +0.8)
-      const laneLabels = ['LEFT CHANNEL · 左聲道 (-0.8)', 'CENTER CHANNEL · 中央聲道 (0.0)', 'RIGHT CHANNEL · 右聲道 (+0.8)'];
-      [0, 1, 2].forEach(lane => {
-        const y = h * getLaneYRatio(lane);
+      for (let lane = 0; lane < 3; lane++) {
+        const y = h * HOT.getLaneYRatioHot(lane);
         const isSelected = state.selectedLane === lane;
 
         ctx.save();
@@ -4486,22 +4695,18 @@
         if (!compactArena.matches) {
           ctx.fillStyle = isSelected ? '#fde047' : 'rgba(148, 163, 184, 0.50)';
           ctx.font = `700 10px "JetBrains Mono", ${canvasCjkFamilies}, monospace`;
-          ctx.fillText(laneLabels[lane], w * 0.17, y - 30);
+          ctx.fillText(LANE_LABELS[lane], w * 0.17, y - 30);
         }
         ctx.restore();
-      });
+      }
 
       // 4. Draw Procedural Alchemist Spire on Left
       drawAlchemistSpire(w, h, nowSec, liveRms);
 
-      // 5. Draw Soundwave Attack Beams
-      for (let i = state.soundBeams.length - 1; i >= 0; i--) {
+      // 5. Draw Soundwave Attack Beams (zero-allocation swap-remove step)
+      const beamCount = HOT.stepSoundBeamsHot(state.soundBeams, visualDt);
+      for (let i = 0; i < beamCount; i++) {
         const bm = state.soundBeams[i];
-        bm.alpha -= dt * 3.2;
-        if (bm.alpha <= 0) {
-          state.soundBeams.splice(i, 1);
-          continue;
-        }
         ctx.save();
         ctx.globalAlpha = Math.max(0, bm.alpha);
         ctx.strokeStyle = bm.color;
@@ -4520,15 +4725,16 @@
         ctx.restore();
       }
 
-      // 6. Identify Primary Target & Draw Bespoke Monster Sprites
-      const primaryTarget = getPrimaryTargetInLane(state.selectedLane);
-
-      state.enemies.forEach(e => {
+      // 6. Identify Primary Target & Draw Bespoke Monster Sprites (single-pass index scan)
+      const primaryIdx = HOT.findPrimaryTargetIndexHot(state.enemies, state.selectedLane);
+      const enemyCount = state.enemies.length;
+      for (let i = 0; i < enemyCount; i++) {
+        const e = state.enemies[i];
         const ex = w * e.x;
-        const ey = h * (getLaneYRatio(e.lane) + (e.yOffset || 0));
+        const ey = h * (HOT.getLaneYRatioHot(e.lane) + (e.yOffset || 0));
 
         // Draw Glowing Alchemical Target Reticle under primary target
-        if (primaryTarget && primaryTarget.id === e.id) {
+        if (i === primaryIdx) {
           ctx.save();
           ctx.translate(ex, ey);
           ctx.rotate(-nowSec * 1.5);
@@ -4543,16 +4749,12 @@
         }
 
         drawMonsterSprite(e, ex, ey, nowSec);
-      });
+      }
 
       // 7. Draw R08 Static Lightning Arcs
-      for (let i = state.lightningArcs.length - 1; i >= 0; i--) {
+      const arcCount = HOT.stepLightningArcsHot(state.lightningArcs, visualDt);
+      for (let i = 0; i < arcCount; i++) {
         const arc = state.lightningArcs[i];
-        arc.alpha -= dt * 2.8;
-        if (arc.alpha <= 0) {
-          state.lightningArcs.splice(i, 1);
-          continue;
-        }
         ctx.save();
         ctx.globalAlpha = Math.max(0, arc.alpha);
         ctx.strokeStyle = '#e879f9';
@@ -4570,14 +4772,13 @@
       }
 
       // 8. Draw R03 Pachinko Projectiles
-      for (let i = state.projectiles.length - 1; i >= 0; i--) {
+      const projImpacts = HOT.stepProjectilesHot(state.projectiles, visualDt, hotBuffers.impactX, hotBuffers.impactY);
+      for (let i = 0; i < projImpacts; i++) {
+        spawnParticles(hotBuffers.impactX[i], hotBuffers.impactY[i], '#38bdf8', 10);
+      }
+      const projCount = state.projectiles.length;
+      for (let i = 0; i < projCount; i++) {
         const pr = state.projectiles[i];
-        pr.progress += dt * 2.8;
-        if (pr.progress >= 1.0) {
-          spawnParticles(pr.tx, pr.ty, '#38bdf8', 10);
-          state.projectiles.splice(i, 1);
-          continue;
-        }
         if (pr.progress < 0) continue;
         const px = (pr.x + (pr.tx - pr.x) * pr.progress) * w;
         const py = (pr.y + (pr.ty - pr.y) * pr.progress - Math.sin(pr.progress * Math.PI) * 0.12) * h;
@@ -4644,16 +4845,10 @@
         ctx.restore();
       }
 
-      // 10. Particles & Floating Combat Texts
-      for (let i = state.particles.length - 1; i >= 0; i--) {
+      // 10. Particles & Floating Combat Texts (zero-allocation swap-remove step)
+      const particleCount = HOT.stepParticlesHot(state.particles, visualDt, w, h);
+      for (let i = 0; i < particleCount; i++) {
         const p = state.particles[i];
-        p.x += (p.vx * dt) / w;
-        p.y += (p.vy * dt) / h;
-        p.alpha -= dt * 1.8;
-        if (p.alpha <= 0) {
-          state.particles.splice(i, 1);
-          continue;
-        }
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.alpha);
         ctx.fillStyle = p.color;
@@ -4663,14 +4858,9 @@
         ctx.restore();
       }
 
-      for (let i = state.floatingTexts.length - 1; i >= 0; i--) {
+      const ftCount = HOT.stepFloatingTextsHot(state.floatingTexts, visualDt, h);
+      for (let i = 0; i < ftCount; i++) {
         const ft = state.floatingTexts[i];
-        ft.y += (ft.vy * dt) / h;
-        ft.alpha -= dt * 0.85;
-        if (ft.alpha <= 0) {
-          state.floatingTexts.splice(i, 1);
-          continue;
-        }
         ctx.save();
         ctx.globalAlpha = Math.max(0, ft.alpha);
         ctx.fillStyle = ft.color;
@@ -4681,6 +4871,9 @@
         ctx.fillText(ft.text, ft.x * w, ft.y * h);
         ctx.restore();
       }
+
+      // 11. High-Contrast Anime Impact Frame Overlay (2 frames @ 60fps on Peak / Parry / Boss Kill)
+      drawImpactFrameOverlay(w, h);
 
       ctx.restore();
     }
@@ -4766,7 +4959,11 @@
 
       document.getElementById('btnEndTurn').addEventListener('click', () => {
         audio.init();
-        if (state.gameOver) return;
+        if (state.gameOver || state.awaitingStart || state.rewardPending || state.tutorialStep > 0) return;
+        if (state.activeCast) {
+          showToast('詠唱中無法推進回合，請先釋放當前卡牌！');
+          return;
+        }
         state.mana = state.maxMana;
         state.armor = Math.floor(state.armor * 0.7);
         state.enemies.forEach(e => {
@@ -4950,6 +5147,7 @@
       });
 
       document.getElementById('selectPresetDeck').addEventListener('change', (e) => {
+        cancelActiveCast();
         state.deckPreset = e.target.value;
         state.mana = state.maxMana;
         buildMasterDeckFromPreset();
@@ -4962,6 +5160,7 @@
       });
 
       document.getElementById('btnDrawFullHand').addEventListener('click', () => {
+        cancelActiveCast();
         state.mana = state.maxMana + 2;
         drawNewHand();
         updateHUD();
