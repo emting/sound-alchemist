@@ -3837,11 +3837,21 @@
           e.preventDefault();
           audio.init();
           initiateCardCast(index);
+          if (state.activeCast && state.activeCast.handIndex === index) {
+            state.activeCast.holdPointerId = e.pointerId;
+          }
         });
         cardBtn.addEventListener('pointerup', (e) => {
-          if (state.activeCast && state.activeCast.handIndex === index && state.activeCast.held >= 0.14) {
-            e.preventDefault();
-            releaseActiveCast();
+          if (
+            state.activeCast &&
+            state.activeCast.handIndex === index &&
+            state.activeCast.holdPointerId === e.pointerId
+          ) {
+            state.activeCast.holdPointerId = null;
+            if (state.activeCast.held >= 0.14) {
+              e.preventDefault();
+              releaseActiveCast();
+            }
           }
         });
 
@@ -4916,9 +4926,17 @@
         mobileMenuButton.setAttribute('aria-expanded', String(open));
       });
 
-      window.addEventListener('pointerup', () => {
-        if (state.activeCast && state.activeCast.held >= 0.14) {
-          releaseActiveCast();
+      window.addEventListener('pointerup', (e) => {
+        if (state.activeCast && state.activeCast.holdPointerId === e.pointerId) {
+          state.activeCast.holdPointerId = null;
+          if (state.activeCast.held >= 0.14) {
+            releaseActiveCast();
+          }
+        }
+      });
+      window.addEventListener('pointercancel', (e) => {
+        if (state.activeCast && state.activeCast.holdPointerId === e.pointerId) {
+          state.activeCast.holdPointerId = null;
         }
       });
 

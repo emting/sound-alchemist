@@ -190,7 +190,7 @@ test('tibo.dog techniques: coyote time, hitstop, impact frame, .hot.ts loop, and
   expect(pageErrors(page)).toEqual([]);
 });
 
-test('statechart fix: skipping tutorial during active cast resets release button UI', async ({ page }) => {
+test('statechart fix: delayed pointer clicks on End Turn and Skip Tutorial do not trigger global pointerup release', async ({ page }) => {
   await page.goto(await gameUrl());
   await page.waitForFunction(() => typeof state === 'object' && state.awaitingStart);
   await page.locator('#btnStartGame').click();
@@ -198,14 +198,41 @@ test('statechart fix: skipping tutorial during active cast resets release button
   await page.locator('#btnLane2').click();
   await page.waitForFunction(() => state.tutorialStep === 2);
 
-  await page.evaluate(() => {
-    const idx = state.hand.findIndex((c) => getEffectiveCardCharge(c) > 0.01);
-    initiateCardCast(idx);
-  });
+  // Tap first charged card, wait 210ms (> 140ms hold threshold), then click Skip Tutorial
+  const tutCardIdx = await page.evaluate(() => state.hand.findIndex((c) => getEffectiveCardCharge(c) > 0.01));
+  await page.locator('#handContainer > div').nth(tutCardIdx).click();
+  await page.waitForTimeout(210);
   expect(await page.locator('#btnReleaseCast').isDisabled()).toBe(false);
 
+  const castsBeforeSkip = await page.evaluate(() => state.totalCasts);
   await page.locator('#btnSkipTutorial').click();
   await page.waitForFunction(() => state.tutorialStep === 0 && state.enemies.length > 0);
-  expect(await page.evaluate(() => state.activeCast)).toBeNull();
+  expect(await page.evaluate(() => ({ active: state.activeCast, casts: state.totalCasts }))).toEqual({
+    active: null,
+    casts: castsBeforeSkip,
+  });
   expect(await page.locator('#btnReleaseCast').isDisabled()).toBe(true);
+
+  // Now in live combat: tap a charged card, wait 210ms, click visible End Turn button
+  const combatCardIdx = await page.evaluate(() => {
+    state.mana = 5;
+    renderHandUI();
+    return state.hand.findIndex((c) => getEffectiveCardCharge(c) > 0.01);
+  });
+  await page.locator('#handContainer > div').nth(combatCardIdx).click();
+  await page.waitForTimeout(210);
+  const beforeEndTurn = await page.evaluate(() => ({
+    hand: state.hand.map((c) => c.id),
+    mana: state.mana,
+    castCardId: state.activeCast ? state.activeCast.card.id : null,
+    totalCasts: state.totalCasts,
+  }));
+  await page.locator('#btnEndTurn').click();
+  const afterEndTurn = await page.evaluate(() => ({
+    hand: state.hand.map((c) => c.id),
+    mana: state.mana,
+    castCardId: state.activeCast ? state.activeCast.card.id : null,
+    totalCasts: state.totalCasts,
+  }));
+  expect(afterEndTurn).toEqual(beforeEndTurn);
 });
