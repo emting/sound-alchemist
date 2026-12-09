@@ -2255,6 +2255,7 @@
       state.stunRemaining = 0;
       state.hitstopRemaining = 0;
       state.impactFrameRemaining = 0;
+      state.impactFrameStage = 0;
       cancelActiveCast();
       state.tutorialSnapshot = null;
     }
@@ -2268,6 +2269,7 @@
       if (impactSec > 0) {
         state.impactFrameRemaining = Math.max(state.impactFrameRemaining, impactSec);
         state.impactFrameDuration = impactSec;
+        state.impactFrameStage = 1;
         state.impactFrameColor = color;
         state.impactFrameX = xRatio;
         state.impactFrameY = yRatio;
@@ -4438,17 +4440,18 @@
     }
 
     function drawImpactFrameOverlay(w, h) {
-      if (state.impactFrameRemaining <= 0) return;
+      if (!state.impactFrameStage && state.impactFrameRemaining <= 0) return;
       const dur = state.impactFrameDuration || 0.032;
       const progress = 1 - Math.max(0, Math.min(1, state.impactFrameRemaining / dur));
       const reduced = reducedMotionQuery.matches;
       const cx = w * (state.impactFrameX || 0.5);
       const cy = h * (state.impactFrameY || 0.5);
       const maxR = Math.hypot(w, h);
+      const isPhaseOne = state.impactFrameStage === 1 || (!state.impactFrameStage && progress < 0.5);
 
       ctx.save();
-      if (progress < 0.5) {
-        // Frame 1: high-contrast obsidian + stark white flash & radial speedlines
+      if (isPhaseOne) {
+        // Frame 1 (guaranteed at least 1 painted frame): high-contrast obsidian + stark white flash & radial speedlines
         if (!reduced) {
           ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
           ctx.fillRect(0, 0, w, h);
@@ -4456,7 +4459,7 @@
         ctx.globalAlpha = reduced ? 0.22 : 0.85;
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(cx, cy, 46 + progress * 90, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 46 + Math.min(0.45, progress) * 90, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.strokeStyle = '#ffffff';
@@ -4471,9 +4474,12 @@
           ctx.lineTo(cx + rayCos[i] * maxR, cy + raySin[i] * maxR);
         }
         ctx.stroke();
+        if (state.impactFrameRemaining <= dur * 0.5) {
+          state.impactFrameStage = 2;
+        }
       } else {
-        // Frame 2: accent tint flash decaying back into full-color scene
-        const fade = Math.max(0, 1 - (progress - 0.5) * 2);
+        // Frame 2 (guaranteed at least 1 painted frame): accent tint flash decaying back into full-color scene
+        const fade = Math.max(0.35, 1 - Math.max(0, (progress - 0.5) * 2));
         ctx.globalAlpha = (reduced ? 0.14 : 0.45) * fade;
         ctx.fillStyle = state.impactFrameColor || '#fde047';
         ctx.fillRect(0, 0, w, h);
@@ -4482,8 +4488,11 @@
         ctx.strokeStyle = state.impactFrameColor || '#fde047';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(cx, cy, 36 + progress * 140, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 36 + Math.max(0.5, progress) * 140, 0, Math.PI * 2);
         ctx.stroke();
+        if (state.impactFrameRemaining <= 0) {
+          state.impactFrameStage = 0;
+        }
       }
       ctx.restore();
     }

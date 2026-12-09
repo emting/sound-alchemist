@@ -68,6 +68,27 @@ test('tibo.dog techniques: coyote time, hitstop, impact frame, .hot.ts loop, and
   expect(hitstopFreeze.xDuringHitstop).toBe(hitstopFreeze.xBefore);
   expect(hitstopFreeze.xAfterHitstop).toBeLessThan(hitstopFreeze.xBefore);
 
+  // 3b. Two-phase Impact Frame guarantees Phase 1 (monochrome rays) & Phase 2 (tinted afterimage) even on 33ms frame spikes
+  const impactPhases = await page.evaluate(() => {
+    triggerImpactFeel(0.045, 0.032, '#fde047', 0.5, 0.5);
+    const stageInit = state.impactFrameStage;
+    // Simulate a 33ms frame spike where updateGame decrements impactFrameRemaining to 0 before drawGame runs
+    updateGame(0.033);
+    const stageBeforeDraw1 = state.impactFrameStage;
+    drawGame(0.033);
+    const stageAfterDraw1 = state.impactFrameStage;
+    updateGame(0.033);
+    drawGame(0.033);
+    const stageAfterDraw2 = state.impactFrameStage;
+    return { stageInit, stageBeforeDraw1, stageAfterDraw1, stageAfterDraw2 };
+  });
+  expect(impactPhases).toEqual({
+    stageInit: 1,
+    stageBeforeDraw1: 1,
+    stageAfterDraw1: 2,
+    stageAfterDraw2: 0,
+  });
+
   // 4. Overload Coyote Time (65ms past overloadAt salvages as normal release without stun)
   const overloadCoyote = await page.evaluate(() => {
     state.mana = 5;
