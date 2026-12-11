@@ -2,11 +2,16 @@
   "name": "sound-alchemist",
   "private": true,
   "scripts": {
-    "build:css": "tailwindcss --input scripts/tailwind-input.css --output assets/css/tailwind.css --postcss scripts/tailwind-postcss.cjs"
+    "build:css": "tailwindcss --input scripts/tailwind-input.css --output assets/css/tailwind.css --postcss scripts/tailwind-postcss.cjs",
+    "build:hot": "node scripts/build-hot.mjs",
+    "lint:hot": "node scripts/lint-hot.mjs",
+    "typecheck:hot": "tsc -p tsconfig.hot.json --noEmit",
+    "test:hot": "node --test src/hot/hot-loop.test.mjs"
   },
   "devDependencies": {
     "postcss-discard-comments": "6.0.2",
     "postcss-normalize-whitespace": "6.0.2",
-    "tailwindcss": "3.4.17"
+    "tailwindcss": "3.4.17",
+    "typescript": "^5.7.3"
   }
 }

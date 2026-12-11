@@ -1,6 +1,23 @@
 # sound-alchemist
 Sound Alchemist v3.0 — audio-synced roguelike tower defense web game
 
+## Hot-path loops (`.hot.ts`) & zero-allocation lint
+
+Per-frame audio-sync and combat/collision loops live under `src/hot/*.hot.ts` and
+compile to `assets/js/hot-loop.js` (classic IIFE so both GitHub Pages and direct
+`file://` opens work identically):
+
+```bash
+npm run lint:hot       # AST check forbidding heap allocations in *.hot.ts
+npm run typecheck:hot  # TypeScript strict check
+npm run build:hot      # Rebuild assets/js/hot-loop.js
+npm run test:hot       # Unit tests for hot loops + allocation linter
+```
+
+See `docs/game-feel-spec.md` for the combat feel vocabulary (`coyote time`,
+`hitstop`, `impact frame`) and `docs/statecharts.md` for the user-perspective
+Mermaid Statecharts and audited edge cases.
+
 ## Rebuild Tailwind CSS
 
 Run `npm ci` once from the repository root, then run `npm run build:css` after
