@@ -26,7 +26,7 @@ jobs:
       - run: npm run build:css
       - run: npm run test:hot
       - name: Verify generated browser assets are committed
-        run: git diff --exit-code -- assets/js/hot-loop.js assets/css/tailwind.css
+        run: test -z "$(git status --porcelain -- assets/js/hot-loop.js assets/css/tailwind.css)"
 
   qa-smoke:
     runs-on: ubuntu-24.04
