@@ -18,6 +18,22 @@ See `docs/game-feel-spec.md` for the combat feel vocabulary (`coyote time`,
 `hitstop`, `impact frame`) and `docs/statecharts.md` for the user-perspective
 Mermaid Statecharts and audited edge cases.
 
+## QA and deployment safety net
+
+Pull requests run the hot-loop checks plus a fast HTTP Playwright smoke suite
+(game startup, onboarding, rewards, audio loading, service-worker offline playback,
+and 480px layout interactions). Run the same smoke suite locally with:
+
+```bash
+cd qa
+npm ci
+npx playwright install chromium
+npm run test:ci
+```
+
+The long stress harness remains manual (`cd qa && npm test`); it is intentionally
+outside CI. GitHub Pages deployment is gated on the same CI checks before publishing.
+
 ## Rebuild Tailwind CSS
 
 Run `npm ci` once from the repository root, then run `npm run build:css` after

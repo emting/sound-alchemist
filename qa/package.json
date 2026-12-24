@@ -4,9 +4,10 @@
   "description": "Playwright stress + CPU-throttled QA harness for sound_alchemist.html",
   "scripts": {
     "test": "playwright test",
+    "test:ci": "node lib/run-ci.js",
     "report": "node lib/summarize.js"
   },
   "devDependencies": {
-    "@playwright/test": "1.49.1"
+    "@playwright/test": "1.55.1"
   }
 }
