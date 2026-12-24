@@ -4,7 +4,9 @@
   "description": "Playwright stress + CPU-throttled QA harness for sound_alchemist.html",
   "scripts": {
     "test": "playwright test",
-    "test:ci": "playwright test tests/instrument.spec.js tests/onboarding.spec.js tests/reward.spec.js tests/tibo-techniques.spec.js tests/audio-loading.spec.js",
+    "test:ci": "npm run test:ci:http && npm run test:ci:file",
+    "test:ci:http": "QA_HTTP=1 playwright test tests/instrument.spec.js tests/onboarding.spec.js tests/reward.spec.js tests/tibo-techniques.spec.js tests/audio-loading.spec.js",
+    "test:ci:file": "QA_HTTP= playwright test tests/audio-loading.spec.js -g 'file URL'",
     "report": "node lib/summarize.js"
   },
   "devDependencies": {

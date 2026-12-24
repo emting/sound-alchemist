@@ -11,7 +11,7 @@ npm test          # full stress suite; videos land in qa/test-results/, raw numb
 npm run report    # Markdown summary of the last run
 ```
 
-For the fast pull-request gate, run `QA_HTTP=1 npm run test:ci`. That smoke suite covers
+For the fast pull-request gate, run `npm run test:ci`. That smoke suite covers
 instrumentation setup, onboarding, rewards, gameplay-feel/statechart regressions, audio loading,
 service-worker offline playback, and narrow-viewport interactions while skipping the long simulator,
 boss-playthrough, MP3 stress, and opt-in startup/audio-stall tests. CI keeps failure videos only;

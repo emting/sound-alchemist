@@ -28,7 +28,7 @@ and 480px layout interactions). Run the same smoke suite locally with:
 cd qa
 npm ci
 npx playwright install chromium
-QA_HTTP=1 npm run test:ci
+npm run test:ci
 ```
 
 The long stress harness remains manual (`cd qa && npm test`); it is intentionally
