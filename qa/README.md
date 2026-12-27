@@ -7,9 +7,15 @@ as-is in Chromium at a 480px-wide viewport, applies CDP CPU throttling (4x by de
 cd qa
 npm install
 npx playwright install chromium
-npm test          # videos land in qa/test-results/, raw numbers in qa/results/
+npm test          # full stress suite; videos land in qa/test-results/, raw numbers in qa/results/
 npm run report    # Markdown summary of the last run
 ```
+
+For the fast pull-request gate, run `npm run test:ci`. That smoke suite covers
+instrumentation setup, onboarding, rewards, gameplay-feel/statechart regressions, audio loading,
+service-worker offline playback, and narrow-viewport interactions while skipping the long simulator,
+boss-playthrough, MP3 stress, and opt-in startup/audio-stall tests. CI keeps failure videos only;
+local runs still record every test.
 
 ## What it checks
 
